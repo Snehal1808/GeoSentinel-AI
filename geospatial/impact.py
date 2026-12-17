@@ -129,6 +129,8 @@ def assess_infrastructure_impact(
     exposed_by_priority: dict[str, int] = {}
     exposed_count = 0
     critical_exposed = 0
+    within_100m = 0
+    within_500m = 0
     distance_values = []
 
     for index, (_, row) in enumerate(assets_metric.iterrows()):
@@ -144,6 +146,8 @@ def assess_infrastructure_impact(
         distance_m = 0.0 if is_exposed else float(geom.distance(flood_metric))
         if math.isfinite(distance_m):
             distance_values.append(distance_m)
+            within_100m += int(distance_m <= 100)
+            within_500m += int(distance_m <= 500)
 
         if geom.geom_type in {"Polygon", "MultiPolygon"}:
             denominator = float(geom.area)
@@ -198,6 +202,8 @@ def assess_infrastructure_impact(
         "potentially_exposed_assets": exposed_count,
         "not_intersecting_assets": len(records) - exposed_count,
         "potentially_exposed_critical_facilities": critical_exposed,
+        "assets_within_100m_of_predicted_water": within_100m,
+        "assets_within_500m_of_predicted_water": within_500m,
         "asset_type_breakdown": counts_by_type,
         "priority_breakdown": exposed_by_priority,
         "nearest_asset_distance_to_water_m": round(nearest, 2) if nearest is not None else None,
