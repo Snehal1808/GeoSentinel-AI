@@ -68,11 +68,8 @@ def health():
 def model_metadata():
     if not Path(MODEL_PATH).is_file():
         raise HTTPException(503, f"Checkpoint not found: {MODEL_PATH}")
-    import torch
-    try:
-        ckpt = torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
-    except TypeError:
-        ckpt = torch.load(MODEL_PATH, map_location="cpu")
+    from models.flood.inference import load_model
+    _, ckpt, _ = load_model(MODEL_PATH, device="cpu")
     return {"model": "U-Net", "config": ckpt.get("config", {}),
             "epoch": ckpt.get("epoch"), "best_validation_iou": ckpt.get("best_val_iou"),
             "scope": "Water-extent segmentation; not building damage classification."}
