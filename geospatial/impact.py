@@ -14,6 +14,7 @@ import numpy as np
 import rasterio
 from pyproj import CRS
 from rasterio.features import shapes
+from rasterio.warp import transform_bounds
 from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 
