@@ -585,41 +585,134 @@ elif page == "Before / after comparison":
         )
 
 elif page == "Infrastructure exposure":
-    st.subheader("Potential infrastructure exposure")
-    st.info("Intersect a predicted binary flood mask with a GeoJSON infrastructure layer. "
-            "Intersections indicate potential exposure, not verified damage.")
-    mask_file = st.file_uploader("Flood mask GeoTIFF", type=["tif", "tiff"], key="exposure_mask")
-    assets_file = st.file_uploader("Infrastructure GeoJSON", type=["geojson", "json"], key="exposure_assets")
-    if st.button("Assess exposure", type="primary", disabled=(mask_file is None or assets_file is None)):
+    st.subheader("Infrastructure-aware flood impact screening")
+    st.info(
+        "Upload a predicted binary flood-mask GeoTIFF and an infrastructure GeoJSON. "
+        "The analysis reports direct overlap separately from proximity; it does not confirm damage or road closure."
+    )
+    st.markdown(
+        "Accepted asset layers can include **buildings, roads, railways, hospitals, schools, power assets "
+        "and other OSM-style GeoJSON features**. Useful category properties include "
+        "`building`, `highway`, `railway`, `amenity`, `power` and `man_made`."
+    )
+    mask_file = st.file_uploader("Predicted flood-mask GeoTIFF", type=["tif", "tiff"], key="exposure_mask")
+    assets_file = st.file_uploader("Infrastructure assets (GeoJSON)", type=["geojson", "json"], key="exposure_assets")
+    proximity_m = st.slider(
+        "Near-water screening distance (metres)", min_value=0, max_value=1000,
+        value=100, step=25, key="exposure_proximity_m",
+        help="Assets within this distance are flagged as nearby, not directly flooded."
+    )
+    if st.button(
+        "Assess infrastructure impact", type="primary",
+        disabled=(mask_file is None or assets_file is None),
+    ):
         try:
             from geospatial.exposure import summarize_infrastructure_exposure
-            with st.spinner("Intersecting infrastructure with flood polygons…"):
+            with st.spinner("Reprojecting assets and measuring flood overlap and proximity…"):
                 with tempfile.TemporaryDirectory(prefix="geosentinel_exposure_") as folder:
                     mask_path = save_upload(mask_file, folder, "mask.tif")
                     assets_path = Path(folder) / "assets.geojson"
                     assets_path.write_bytes(assets_file.getvalue())
-                    summary = summarize_infrastructure_exposure(mask_path, assets_path)
-                    collection = {"type": "FeatureCollection", "features": [
-                        {"type": "Feature", "properties": {k:v for k,v in item.items() if k != "geometry"},
-                         "geometry": item["geometry"]} for item in summary["assets"]]}
-                    public_summary = {k:v for k,v in summary.items() if k != "assets"}
-                    buffer = io.BytesIO()
-                    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-                        archive.writestr("infrastructure_exposure.geojson", json.dumps(collection, default=str))
-                        archive.writestr("summary.json", json.dumps(public_summary, indent=2, default=str))
-                    st.session_state["exposure_result"] = {"summary": public_summary, "zip": buffer.getvalue()}
-            st.success("Exposure screening completed.")
+                    summary = summarize_infrastructure_exposure(
+                        mask_path, assets_path, proximity_m=float(proximity_m)
+                    )
+                    collection = {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "properties": {k: v for k, v in item.items() if k != "geometry"},
+                                "geometry": item["geometry"],
+                            }
+                            for item in summary["assets"]
+                        ],
+                    }
+                    public_summary = {k: v for k, v in summary.items() if k != "assets"}
+                    csv_buffer = io.StringIO()
+                    writer = csv.writer(csv_buffer)
+                    writer.writerow(["asset_category", "total", "directly_exposed", "within_proximity"])
+                    for category, values in summary["category_summary"].items():
+                        writer.writerow([
+                            category, values["total"], values["directly_exposed"],
+                            values["within_proximity"],
+                        ])
+                    output = io.BytesIO()
+                    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+                        archive.writestr(
+                            "infrastructure_exposure.geojson",
+                            json.dumps(collection, indent=2, default=str),
+                        )
+                        archive.writestr(
+                            "infrastructure_exposure_by_category.csv", csv_buffer.getvalue()
+                        )
+                        archive.writestr(
+                            "summary.json", json.dumps(public_summary, indent=2, default=str)
+                        )
+                    st.session_state["exposure_result"] = {
+                        "summary": public_summary,
+                        "zip": output.getvalue(),
+                        "geojson": json.dumps(collection, indent=2, default=str),
+                        "csv": csv_buffer.getvalue(),
+                    }
+            st.success("Infrastructure exposure screening completed.")
         except Exception as exc:
-            st.error(f"Exposure screening failed: {type(exc).__name__}: {exc}")
+            st.error(f"Infrastructure screening failed: {type(exc).__name__}: {exc}")
             st.exception(exc)
+
     if st.session_state.get("exposure_result"):
-        summary = st.session_state["exposure_result"]["summary"]
-        cols = st.columns(2)
-        cols[0].metric("Potentially exposed assets", f'{summary.get("potentially_exposed_assets", 0):,}')
-        cols[1].metric("Total assets", f'{summary.get("asset_count", 0):,}')
-        st.caption(summary.get("note", ""))
-        st.download_button("Download exposure report", st.session_state["exposure_result"]["zip"],
-                           "geosentinel_exposure.zip", "application/zip")
+        result = st.session_state["exposure_result"]
+        summary = result["summary"]
+        st.subheader("Impact screening summary")
+        cols = st.columns(4)
+        cols[0].metric("Directly exposed assets", f'{summary.get("directly_exposed_assets", 0):,}')
+        cols[1].metric("Assets within proximity", f'{summary.get("assets_within_proximity", 0):,}')
+        cols[2].metric("Total assets", f'{summary.get("asset_count", 0):,}')
+        road_pct = summary.get("road_length_intersecting_water_percent")
+        cols[3].metric("Road length overlapping water", f"{road_pct:.2f}%" if road_pct is not None else "Unavailable")
+        st.caption(
+            f"Proximity threshold: {summary.get('proximity_distance_m', 0):.0f} m · "
+            f"Metric calculation CRS: {summary.get('metric_crs', 'Unavailable')}"
+        )
+        st.subheader("Potential exposure by asset category")
+        category_rows = [
+            {"Asset category": category, "Total": values["total"],
+             "Direct overlap": values["directly_exposed"],
+             "Within proximity": values["within_proximity"]}
+            for category, values in summary.get("category_summary", {}).items()
+        ]
+        if category_rows:
+            st.dataframe(category_rows, use_container_width=True, hide_index=True)
+        else:
+            st.info("No categorized infrastructure features were found.")
+        road_cols = st.columns(2)
+        road_cols[0].metric(
+            "Road network length",
+            f'{summary.get("road_network_length_km", 0.0):.3f} km'
+        )
+        road_cols[1].metric(
+            "Road length intersecting predicted water",
+            f'{summary.get("road_length_intersecting_water_km", 0.0):.3f} km'
+        )
+        st.caption(summary.get("input_crs_note", ""))
+        st.warning(summary.get("note", ""))
+        with st.expander("Detailed asset GeoJSON preview"):
+            st.code(result["geojson"][:12000], language="json")
+        download_cols = st.columns(3)
+        download_cols[0].download_button(
+            "Download all exposure outputs", result["zip"],
+            "geosentinel_infrastructure_impact.zip", "application/zip",
+            type="primary", use_container_width=True,
+        )
+        download_cols[1].download_button(
+            "Download exposed asset GeoJSON", result["geojson"],
+            "infrastructure_exposure.geojson", "application/geo+json",
+            use_container_width=True,
+        )
+        download_cols[2].download_button(
+            "Download category CSV", result["csv"],
+            "infrastructure_exposure_by_category.csv", "text/csv",
+            use_container_width=True,
+        )
 
 else:
     st.subheader("About GeoSentinel AI")
