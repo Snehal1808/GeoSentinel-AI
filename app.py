@@ -308,11 +308,11 @@ def comparison_report_pdf(summary, before_date, after_date, map_png):
             f"{date_text}\n\n"
             + "\n".join(event_lines)
             + "\n\n"
-            f"Before water pixels: {summary.get('before_flood_pixels', 0):,}\n"
-            f"After water pixels: {summary.get('after_flood_pixels', 0):,}\n"
-            f"Newly detected pixels: {summary.get('newly_inundated_pixels', 0):,}\n"
-            f"Receded pixels: {summary.get('receded_water_pixels', 0):,}\n"
-            f"Valid comparison pixels: {summary.get('valid_pixels', 0):,}\n\n"
+            + f"Before water pixels: {summary.get('before_flood_pixels', 0):,}\n"
+            + f"After water pixels: {summary.get('after_flood_pixels', 0):,}\n"
+            + f"Newly detected pixels: {summary.get('newly_inundated_pixels', 0):,}\n"
+            + f"Receded pixels: {summary.get('receded_water_pixels', 0):,}\n"
+            + f"Valid comparison pixels: {summary.get('valid_pixels', 0):,}\n\n"
             + "\n".join(area_lines)
         )
         ax_text.text(0, 1, metrics, va="top", fontsize=11, linespacing=1.55)
