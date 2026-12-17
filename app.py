@@ -483,6 +483,8 @@ elif page == "Before / after comparison":
                         "summary": comparison, "zip": zip_data,
                         "pdf": pdf_data, "map": map_png, "csv": csv_data, 
                         "geojson": geo.read_text(encoding="utf-8") if geo.is_file() else "",
+                        "event_json": event_json_path.read_text(encoding="utf-8"),
+                        "event_text": event_text_path.read_text(encoding="utf-8"),
                     }
             st.success("Before/after comparison completed.")
         except Exception as exc:
