@@ -11,6 +11,7 @@ shapely==2.0.6
 geopandas==0.14.4
 streamlit==1.41.1
 streamlit-folium==0.24.0
+pyarrow==19.0.1
 folium==0.19.4
 
 # Prevent incompatible Rich/Markdown transitive upgrades in the hosted image.
