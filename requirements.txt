@@ -1,6 +1,6 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
 
-# Keep the deployment on mutually compatible, Python 3.11 wheels.
+# Python 3.11 deployment pins. Keep Streamlit's Rich stack compatible.
 torch==2.2.2+cpu
 numpy==1.26.4
 pandas==2.2.3
@@ -10,5 +10,11 @@ pyproj==3.6.1
 shapely==2.0.6
 geopandas==0.14.4
 streamlit==1.41.1
-folium==0.19.4
 streamlit-folium==0.24.0
+folium==0.19.4
+
+# Prevent incompatible Rich/Markdown transitive upgrades in the hosted image.
+rich==13.9.4
+markdown-it-py==3.0.0
+mdurl==0.1.2
+pygments==2.19.2
