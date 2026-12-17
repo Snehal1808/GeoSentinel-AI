@@ -21,6 +21,7 @@ from models.flood.inference import predict_geotiff, load_model
 from geospatial.polygonize import mask_to_geojson
 from geospatial.area import calculate_flood_area
 from geospatial.change import compare_masks, calculate_change_areas
+from geospatial.event_intelligence import build_event_intelligence, event_brief_text
 
 st.set_page_config(page_title="GeoSentinel AI", page_icon="🛰️", layout="wide")
 ROOT = Path(__file__).resolve().parent
@@ -402,6 +403,18 @@ elif page == "Before / after comparison":
     date_cols = st.columns(2)
     before_date = date_cols[0].date_input("Before acquisition date (optional)", value=None, key="before_date")
     after_date = date_cols[1].date_input("After acquisition date (optional)", value=None, key="after_date")
+    with st.expander("Event screening thresholds (km²)", expanded=False):
+        st.caption("These are configurable screening thresholds, not official flood-severity standards.")
+        threshold_cols = st.columns(3)
+        localized_area_threshold = threshold_cols[0].number_input(
+            "Localized threshold", min_value=0.0, value=0.1, step=0.1, key="event_localized_threshold"
+        )
+        elevated_area_threshold = threshold_cols[1].number_input(
+            "Elevated threshold", min_value=0.0, value=1.0, step=0.5, key="event_elevated_threshold"
+        )
+        extensive_area_threshold = threshold_cols[2].number_input(
+            "Extensive threshold", min_value=0.0, value=5.0, step=1.0, key="event_extensive_threshold"
+        )
     threshold = st.slider("Flood threshold for both scenes", 0.05, 0.95, 0.50, 0.05, key="compare_threshold")
     if st.button("Compare scenes", type="primary", disabled=(before is None or after is None or not model_ready)):
         try:
@@ -443,6 +456,19 @@ elif page == "Before / after comparison":
                         "dates, relative orbit, radiometric calibration, preprocessing, co-registration "
                         "and permanent/seasonal water."
                     )
+                    event_intelligence = build_event_intelligence(
+                        comparison,
+                        localized_area_km2=localized_area_threshold,
+                        elevated_area_km2=elevated_area_threshold,
+                        extensive_area_km2=extensive_area_threshold,
+                    )
+                    comparison["event_intelligence"] = event_intelligence
+                    event_json_path = Path(folder) / "flood_event_intelligence.json"
+                    event_text_path = Path(folder) / "flood_event_brief.txt"
+                    event_json_path.write_text(
+                        json.dumps(event_intelligence, indent=2, default=str), encoding="utf-8"
+                    )
+                    event_text_path.write_text(event_brief_text(event_intelligence), encoding="utf-8")
                     map_png = change_map_png(change)
                     pdf_data = comparison_report_pdf(comparison, before_date, after_date, map_png)
                     csv_data = comparison_csv(comparison, before_date, after_date)
@@ -452,7 +478,7 @@ elif page == "Before / after comparison":
                     pdf_path.write_bytes(pdf_data)
                     csv_path.write_text(csv_data, encoding="utf-8")
                     map_path.write_bytes(map_png)
-                    zip_data = make_zip([bp, bm, ap, am, change, geo, pdf_path, csv_path, map_path], comparison)
+                    zip_data = make_zip([bp, bm, ap, am, change, geo, pdf_path, csv_path, map_path, event_json_path, event_text_path], comparison)
                     st.session_state["compare_result"] = {
                         "summary": comparison, "zip": zip_data,
                         "pdf": pdf_data, "map": map_png, "csv": csv_data, 
@@ -494,6 +520,31 @@ elif page == "Before / after comparison":
         else:
             st.warning("Acquisition dates were not supplied. Add the actual satellite acquisition dates when interpreting this comparison.")
         st.caption(summary.get("interpretation", ""))
+        event = summary.get("event_intelligence", {})
+        st.subheader("Flood event intelligence")
+        st.info(f"**{event.get('screening_tier', 'Unrated')}** — {event.get('tier_description', '')}")
+        event_cols = st.columns(3)
+        new_area = event.get("newly_inundated_area_km2")
+        area_share = event.get("newly_inundated_share_of_valid_area_percent")
+        event_cols[0].metric("Newly detected area", f"{new_area:.4f} km²" if new_area is not None else "Unavailable")
+        event_cols[1].metric("Share of valid scene", f"{area_share:.2f}%" if area_share is not None else "Unavailable")
+        event_cols[2].metric("Water extent trend", event.get("water_extent_trend", "Unavailable"))
+        st.caption(
+            f"{event.get('acquisition_interval', 'Acquisition interval unavailable')}. "
+            "Screening tier is based only on newly detected area and is not an official severity classification."
+        )
+        with st.expander("Recommended validation actions"):
+            for action in event.get("verification_actions", []):
+                st.markdown(f"- {action}")
+        event_download_cols = st.columns(2)
+        event_download_cols[0].download_button(
+            "Download event brief (TXT)", result["event_text"],
+            "geosentinel_flood_event_brief.txt", "text/plain", use_container_width=True,
+        )
+        event_download_cols[1].download_button(
+            "Download event intelligence (JSON)", result["event_json"],
+            "geosentinel_flood_event_intelligence.json", "application/json", use_container_width=True,
+        )
         with st.expander("Scene metadata and quality checks"):
             st.json({
                 "before_file": summary.get("before_filename"),
