@@ -11,6 +11,7 @@ import numpy as np
 import rasterio
 import streamlit as st
 from rasterio.enums import Resampling
+from rasterio.warp import transform_bounds
 
 from models.flood.inference import predict_geotiff, load_model
 from geospatial.polygonize import mask_to_geojson
@@ -52,6 +53,35 @@ def inspect_raster(path):
         if src.width < 32 or src.height < 32:
             raise ValueError("Raster is too small for tiled U-Net inference.")
         return (src.width, src.height, src.count, str(src.crs) if src.crs else "Missing CRS", src.transform)
+
+def scene_geography(path):
+    """Return scene dimensions, CRS and approximate geographic bounds."""
+    with rasterio.open(path) as src:
+        if src.crs is None:
+            raise ValueError(f"{Path(path).name} has no CRS; geographic overlap cannot be checked.")
+        bounds = transform_bounds(src.crs, "EPSG:4326", *src.bounds, densify_pts=21)
+        return {
+            "width": src.width, "height": src.height,
+            "crs": str(src.crs), "bounds": bounds,
+        }
+
+def validate_scene_overlap(before_path, after_path):
+    """Reject clearly disjoint scenes before spending time on model inference."""
+    b = scene_geography(before_path)
+    a = scene_geography(after_path)
+    left = max(b["bounds"][0], a["bounds"][0])
+    bottom = max(b["bounds"][1], a["bounds"][1])
+    right = min(b["bounds"][2], a["bounds"][2])
+    top = min(b["bounds"][3], a["bounds"][3])
+    if right <= left or top <= bottom:
+        raise ValueError(
+            "These TIFFs cover different geographic areas and do not overlap. "
+            "Choose a before/after pair for the SAME Sentinel-1 tile or AOI. "
+            f"Before scene bounds (lon/lat): {tuple(round(v, 5) for v in b['bounds'])}; "
+            f"after scene bounds (lon/lat): {tuple(round(v, 5) for v in a['bounds'])}. "
+            "Use acquisitions from different dates over the same location, not two adjacent tiles."
+        )
+    return b, a, (left, bottom, right, top)
 
 def predict_scene(source, folder, threshold, prefix=""):
     prob = Path(folder) / f"{prefix}flood_probability.tif"
@@ -245,6 +275,21 @@ elif page == "Before / after comparison":
                     apath = save_upload(after, folder, "after.tif")
                     bi = inspect_raster(bpath)
                     ai = inspect_raster(apath)
+                    before_geo, after_geo, overlap_bounds = validate_scene_overlap(bpath, apath)
+                    st.write("**Scene coverage check**")
+                    coverage_cols = st.columns(2)
+                    coverage_cols[0].caption(
+                        f"Before: {before_geo['width']} × {before_geo['height']} · "
+                        f"{before_geo['crs']} · bounds {tuple(round(v, 4) for v in before_geo['bounds'])}"
+                    )
+                    coverage_cols[1].caption(
+                        f"After: {after_geo['width']} × {after_geo['height']} · "
+                        f"{after_geo['crs']} · bounds {tuple(round(v, 4) for v in after_geo['bounds'])}"
+                    )
+                    st.success(
+                        "The scenes have overlapping geographic coverage. "
+                        f"Approximate overlap (lon/lat): {tuple(round(v, 4) for v in overlap_bounds)}"
+                    )
                     if bi[3] == "Missing CRS" or ai[3] == "Missing CRS":
                         raise ValueError(
                             "Both scenes must have a valid CRS. Re-export the Sentinel-1 TIFFs "
