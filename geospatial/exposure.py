@@ -138,12 +138,14 @@ def summarize_infrastructure_exposure(
     intersection_lengths = []
     length_fractions = []
     categories = []
+    road_flags = []
 
     for _, row in assets_metric.iterrows():
         geom = row.geometry
         props = row.drop(labels=["geometry"]).to_dict()
         category = _asset_category(props, geom.geom_type)
         categories.append(category)
+        road_flags.append(bool(props.get("highway")) and str(props.get("highway")).lower() not in {"nan", "none"} )
         if hazard is None or hazard.is_empty:
             direct = False
             distance = None
@@ -170,6 +172,7 @@ def summarize_infrastructure_exposure(
         length_fractions.append(length_fraction)
 
     assets_metric["asset_category"] = categories
+    assets_metric["is_road"] = road_flags
     assets_metric["directly_exposed"] = direct_flags
     assets_metric["within_proximity"] = proximity_flags
     assets_metric["distance_to_water_m"] = distances
@@ -197,9 +200,7 @@ def summarize_infrastructure_exposure(
 
     direct_count = int(sum(direct_flags))
     near_count = int(sum(proximity_flags))
-    road_rows = assets_metric.loc[
-        assets_metric.geometry.geom_type.isin(["LineString", "MultiLineString"])
-    ]
+    road_rows = assets_metric.loc[assets_metric["is_road"]]
     road_length = float(road_rows.geometry.length.sum()) if not road_rows.empty else 0.0
     exposed_road_length = float(road_rows["intersecting_road_length_m"].sum()) if not road_rows.empty else 0.0
 
