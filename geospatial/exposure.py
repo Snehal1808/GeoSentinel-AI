@@ -2,6 +2,7 @@
 import rasterio
 from rasterio.features import shapes
 from shapely.geometry import shape, mapping
+from shapely.ops import unary_union
 
 
 def flood_mask_to_gdf(mask_path):
@@ -34,7 +35,7 @@ def summarize_infrastructure_exposure(mask_path, geojson_path):
     if assets.crs is None:
         assets = assets.set_crs("EPSG:4326")
     assets = assets.to_crs(flood.crs)
-    hazard = flood.geometry.union_all() if not flood.empty else None
+    hazard = unary_union(flood.geometry.values) if not flood.empty else None
     assets["potentially_exposed"] = (
         assets.geometry.intersects(hazard) if hazard is not None else False
     )
