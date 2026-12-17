@@ -298,8 +298,16 @@ def comparison_report_pdf(summary, before_date, after_date, map_png):
         ]:
             value = summary.get(key)
             area_lines.append(f"{label}: {value:.4f} km²" if value is not None else f"{label}: unavailable")
+        event = summary.get("event_intelligence", {})
+        event_lines = [
+            f"Screening tier: {event.get('screening_tier', 'Unrated')}",
+            f"Newly detected area: {event.get('newly_inundated_area_km2') if event.get('newly_inundated_area_km2') is not None else 'Unavailable'} km²",
+            f"Water extent trend: {event.get('water_extent_trend', 'Unavailable')}",
+        ]
         metrics = (
             f"{date_text}\n\n"
+            + "\n".join(event_lines)
+            + "\n\n"
             f"Before water pixels: {summary.get('before_flood_pixels', 0):,}\n"
             f"After water pixels: {summary.get('after_flood_pixels', 0):,}\n"
             f"Newly detected pixels: {summary.get('newly_inundated_pixels', 0):,}\n"
@@ -618,10 +626,12 @@ else:
     st.markdown("""
     **Implemented:** Sen1Floods11-trained U-Net water-extent segmentation, tiled inference,
     georeferenced probability and mask GeoTIFFs, GeoJSON polygon exports, CRS-aware area estimates,
-    before/after water-mask screening, infrastructure exposure screening and downloadable reports.
+    before/after water-mask screening, rule-based flood-event intelligence, infrastructure exposure
+    screening and downloadable reports.
 
     **Limitations:** Sen1Floods11 labels water extent and cannot always distinguish permanent water
     from newly inundated water. Before/after analysis is mask differencing, not a Siamese model.
+    Event screening tiers are configurable area-based heuristics, not official severity classes.
     There is no trained building-damage classifier or verified road-accessibility model.
 
     **Responsible use:** Confirm acquisition dates, calibration, preprocessing and CRS alignment.
