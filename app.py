@@ -702,12 +702,17 @@ elif page == "Infrastructure exposure":
                         archive.writestr("infrastructure_impact.geojson", geojson_text)
                         archive.writestr("asset_level_exposure.csv", csv_text)
                         archive.writestr("summary.json", json.dumps(public_summary, indent=2, default=str))
-                        if population_summary is not None:\n                            archive.writestr("population_overlay.json", json.dumps(population_summary, indent=2, default=str))\n                    st.session_state["exposure_result"] = {
+                        if population_summary is not None:
+                            archive.writestr("population_overlay.json", json.dumps(population_summary, indent=2, default=str))
+                    st.session_state["exposure_result"] = {
                         "summary": public_summary,
                         "assets": records,
                         "zip": zip_buffer.getvalue(),
                         "csv": csv_text,
-                        "geojson": geojson_text,\n                        "population": population_summary,\n                    }\n            st.success("Infrastructure impact assessment completed.")
+                        "geojson": geojson_text,
+                        "population": population_summary,
+                    }
+            st.success("Infrastructure impact assessment completed.")
         except Exception as exc:
             st.error(f"Infrastructure assessment failed: {type(exc).__name__}: {exc}")
             st.exception(exc)
