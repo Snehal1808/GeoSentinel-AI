@@ -70,6 +70,28 @@ def preview(path, max_side=768):
         return src.read(1, out_shape=(max(1, int(src.height*scale)), max(1, int(src.width*scale))),
                         resampling=Resampling.nearest)
 
+def show_geojson_map(geojson_text):
+    try:
+        import folium
+        from streamlit_folium import st_folium
+        from shapely.geometry import shape
+        geo = json.loads(geojson_text)
+        if not geo.get("features"):
+            return
+        bounds = [shape(feature["geometry"]).bounds for feature in geo["features"]]
+        west, south = min(b[0] for b in bounds), min(b[1] for b in bounds)
+        east, north = max(b[2] for b in bounds), max(b[3] for b in bounds)
+        fmap = folium.Map(location=[(south+north)/2, (west+east)/2],
+                          zoom_start=10, tiles="CartoDB positron")
+        folium.GeoJson(geo, name="Predicted water extent",
+                       style_function=lambda _: {"color":"#1479d2","weight":1,
+                                                 "fillColor":"#2699ff","fillOpacity":0.35}).add_to(fmap)
+        fmap.fit_bounds([[south, west], [north, east]])
+        st.subheader("Geographical flood extent")
+        st_folium(fmap, use_container_width=True, height=420, returned_objects=[])
+    except Exception as exc:
+        st.caption(f"Map preview unavailable: {exc}")
+
 def make_zip(files, summary):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -116,6 +138,7 @@ def show_prediction_result(result):
                 st.json({"feature_count": len(geo["features"]), "first_feature": geo["features"][0]})
     except Exception:
         pass
+    show_geojson_map(result["geojson"])
     st.download_button("Download complete analysis (ZIP)", result["zip"], "geosentinel_analysis.zip",
                        "application/zip", type="primary", use_container_width=True)
     with st.expander("Full analysis metadata"):
