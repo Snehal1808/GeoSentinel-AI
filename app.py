@@ -585,54 +585,171 @@ elif page == "Before / after comparison":
         )
 
 elif page == "Infrastructure exposure":
-    st.subheader("Potential infrastructure exposure")
-    st.info("Intersect a predicted binary flood mask with a GeoJSON infrastructure layer. "
-            "Intersections indicate potential exposure, not verified damage.")
-    mask_file = st.file_uploader("Flood mask GeoTIFF", type=["tif", "tiff"], key="exposure_mask")
-    assets_file = st.file_uploader("Infrastructure GeoJSON", type=["geojson", "json"], key="exposure_assets")
-    if st.button("Assess exposure", type="primary", disabled=(mask_file is None or assets_file is None)):
+    st.subheader("Infrastructure impact assessment")
+    st.info(
+        "Measure which uploaded assets intersect predicted water, estimate the fraction of "
+        "each asset geometry intersecting the mask, and calculate distance to predicted water. "
+        "This is exposure screening, not a damage or road-passability model."
+    )
+    mask_file = st.file_uploader("Predicted flood-mask GeoTIFF", type=["tif", "tiff"], key="exposure_mask")
+    assets_file = st.file_uploader(
+        "Infrastructure GeoJSON (buildings, roads, hospitals, schools, utilities, etc.)",
+        type=["geojson", "json"], key="exposure_assets"
+    )
+
+    asset_type_field = None
+    if assets_file is not None:
         try:
-            from geospatial.exposure import summarize_infrastructure_exposure
-            with st.spinner("Intersecting infrastructure with flood polygons…"):
-                with tempfile.TemporaryDirectory(prefix="geosentinel_exposure_") as folder:
-                    mask_path = save_upload(mask_file, folder, "mask.tif")
-                    assets_path = Path(folder) / "assets.geojson"
-                    assets_path.write_bytes(assets_file.getvalue())
-                    summary = summarize_infrastructure_exposure(mask_path, assets_path)
-                    collection = {"type": "FeatureCollection", "features": [
-                        {"type": "Feature", "properties": {k:v for k,v in item.items() if k != "geometry"},
-                         "geometry": item["geometry"]} for item in summary["assets"]]}
-                    public_summary = {k:v for k,v in summary.items() if k != "assets"}
-                    buffer = io.BytesIO()
-                    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-                        archive.writestr("infrastructure_exposure.geojson", json.dumps(collection, default=str))
-                        archive.writestr("summary.json", json.dumps(public_summary, indent=2, default=str))
-                    st.session_state["exposure_result"] = {"summary": public_summary, "zip": buffer.getvalue()}
-            st.success("Exposure screening completed.")
+            import geopandas as gpd
+            asset_preview = gpd.read_file(io.BytesIO(assets_file.getvalue()))
+            candidate_fields = [name for name in asset_preview.columns if name != "geometry"]
+            if candidate_fields:
+                suggested = next(
+                    (candidate_fields.index(name) for name in candidate_fields
+                     if name.casefold() in {"asset_type", "type", "category", "class", "amenity", "building"}),
+                    0,
+                )
+                asset_type_field = st.selectbox(
+                    "Field identifying asset type",
+                    options=candidate_fields,
+                    index=suggested,
+                    help="Used to identify critical facilities such as hospitals, clinics, fire stations and shelters.",
+                    key="impact_asset_type_field",
+                )
+            else:
+                st.caption("No asset classification field found. Features will be grouped as unclassified.")
         except Exception as exc:
-            st.error(f"Exposure screening failed: {type(exc).__name__}: {exc}")
+            st.error(f"Could not inspect infrastructure GeoJSON: {type(exc).__name__}: {exc}")
+
+    st.caption(
+        "Input requirements: GeoJSON with a valid CRS. Polygon buildings, line roads and point facilities "
+        "are supported. The app will not guess a missing coordinate reference system."
+    )
+    if st.button(
+        "Run infrastructure impact assessment",
+        type="primary",
+        disabled=(mask_file is None or assets_file is None),
+    ):
+        try:
+            from geospatial.impact import assess_infrastructure_impact
+            with st.spinner("Intersecting assets with predicted water and measuring proximity…"):
+                with tempfile.TemporaryDirectory(prefix="geosentinel_impact_") as folder:
+                    mask_path = save_upload(mask_file, folder, "flood_mask.tif")
+                    assets_path = Path(folder) / "infrastructure.geojson"
+                    assets_path.write_bytes(assets_file.getvalue())
+                    assessment = assess_infrastructure_impact(
+                        mask_path, assets_path, asset_type_field=asset_type_field
+                    )
+                    records = assessment["assets"]
+                    collection = {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "properties": {key: value for key, value in item.items() if key != "geometry"},
+                                "geometry": item["geometry"],
+                            }
+                            for item in records
+                        ],
+                    }
+                    public_summary = {key: value for key, value in assessment.items() if key != "assets"}
+                    csv_buffer = io.StringIO()
+                    csv_fields = [
+                        "asset_type", "priority_group", "potentially_exposed",
+                        "exposure_percent", "distance_to_predicted_water_m",
+                    ]
+                    extra_fields = sorted({
+                        key for item in records for key in item
+                        if key not in {"geometry"} and key not in csv_fields
+                    })
+                    writer = csv.DictWriter(
+                        csv_buffer, fieldnames=csv_fields + extra_fields, extrasaction="ignore"
+                    )
+                    writer.writeheader()
+                    for item in records:
+                        writer.writerow({
+                            key: json.dumps(item.get(key), default=str)
+                            if isinstance(item.get(key), (dict, list)) else item.get(key)
+                            for key in csv_fields + extra_fields
+                        })
+                    csv_text = csv_buffer.getvalue()
+                    geojson_text = json.dumps(collection, indent=2, default=str)
+                    zip_buffer = io.BytesIO()
+                    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                        archive.writestr("infrastructure_impact.geojson", geojson_text)
+                        archive.writestr("asset_level_exposure.csv", csv_text)
+                        archive.writestr("summary.json", json.dumps(public_summary, indent=2, default=str))
+                    st.session_state["exposure_result"] = {
+                        "summary": public_summary,
+                        "assets": records,
+                        "zip": zip_buffer.getvalue(),
+                        "csv": csv_text,
+                        "geojson": geojson_text,
+                    }
+            st.success("Infrastructure impact assessment completed.")
+        except Exception as exc:
+            st.error(f"Infrastructure assessment failed: {type(exc).__name__}: {exc}")
             st.exception(exc)
+
     if st.session_state.get("exposure_result"):
-        summary = st.session_state["exposure_result"]["summary"]
-        cols = st.columns(2)
-        cols[0].metric("Potentially exposed assets", f'{summary.get("potentially_exposed_assets", 0):,}')
-        cols[1].metric("Total assets", f'{summary.get("asset_count", 0):,}')
-        st.caption(summary.get("note", ""))
-        st.download_button("Download exposure report", st.session_state["exposure_result"]["zip"],
-                           "geosentinel_exposure.zip", "application/zip")
+        result = st.session_state["exposure_result"]
+        summary = result["summary"]
+        st.subheader("Assessment overview")
+        cols = st.columns(4)
+        cols[0].metric("Assets assessed", f'{summary.get("asset_count", 0):,}')
+        cols[1].metric("Intersecting predicted water", f'{summary.get("potentially_exposed_assets", 0):,}')
+        cols[2].metric("Critical facilities intersecting", f'{summary.get("potentially_exposed_critical_facilities", 0):,}')
+        cols[3].metric("Within 500 m of water", f'{summary.get("assets_within_500m_of_predicted_water", 0):,}')
+        proximity_cols = st.columns(2)
+        proximity_cols[0].metric("Within 100 m", f'{summary.get("assets_within_100m_of_predicted_water", 0):,}')
+        proximity_cols[1].metric("Not intersecting water", f'{summary.get("not_intersecting_assets", 0):,}')
+        st.caption(f"Distances and fractions calculated in {summary.get('metric_crs', 'local metric CRS')}.")
+        st.warning(summary.get("note", ""))
+        with st.expander("Exposure breakdown by asset type", expanded=True):
+            st.json(summary.get("asset_type_breakdown", {}))
+        with st.expander("Potentially exposed priority groups"):
+            st.json(summary.get("priority_breakdown", {}))
+        st.subheader("Asset-level screening results")
+        table_rows = [
+            {
+                "Asset": item.get("name") or item.get("asset_type") or f"Feature {index + 1}",
+                "Type": item.get("asset_type", "Unclassified"),
+                "Priority group": item.get("priority_group"),
+                "Potentially exposed": item.get("potentially_exposed"),
+                "Geometry intersected (%)": item.get("exposure_percent"),
+                "Distance to water (m)": item.get("distance_to_predicted_water_m"),
+            }
+            for index, item in enumerate(result["assets"])
+        ]
+        st.dataframe(table_rows, use_container_width=True, hide_index=True)
+        export_cols = st.columns(3)
+        export_cols[0].download_button(
+            "Download impact report (ZIP)", result["zip"],
+            "geosentinel_infrastructure_impact.zip", "application/zip",
+            type="primary", use_container_width=True,
+        )
+        export_cols[1].download_button(
+            "Download asset CSV", result["csv"],
+            "geosentinel_asset_exposure.csv", "text/csv", use_container_width=True,
+        )
+        export_cols[2].download_button(
+            "Download GeoJSON", result["geojson"],
+            "geosentinel_infrastructure_impact.geojson", "application/geo+json",
+            use_container_width=True,
+        )
 
 else:
     st.subheader("About GeoSentinel AI")
     st.markdown("""
     **Implemented:** Sen1Floods11-trained U-Net water-extent segmentation, tiled inference,
     georeferenced probability and mask GeoTIFFs, GeoJSON polygon exports, CRS-aware area estimates,
-    before/after water-mask screening, rule-based flood-event intelligence, infrastructure exposure
-    screening and downloadable reports.
+    before/after water-mask screening, rule-based flood-event intelligence, infrastructure impact
+    screening with per-asset intersection and proximity metrics, and downloadable reports.
 
     **Limitations:** Sen1Floods11 labels water extent and cannot always distinguish permanent water
     from newly inundated water. Before/after analysis is mask differencing, not a Siamese model.
     Event screening tiers are configurable area-based heuristics, not official severity classes.
-    There is no trained building-damage classifier or verified road-accessibility model.
+    Infrastructure intersections and proximity are screening indicators only; there is no trained building-damage classifier, verified road-passability model, or population-impact estimate.
 
     **Responsible use:** Confirm acquisition dates, calibration, preprocessing and CRS alignment.
     This research prototype is not an official emergency-management product.
