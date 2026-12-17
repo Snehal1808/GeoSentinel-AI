@@ -206,6 +206,45 @@ def show_prediction_result(result):
         st.json(summary)
 
 
+def show_change_geojson_map(geojson_text):
+    """Render change polygons interactively with a class-specific legend."""
+    try:
+        import folium
+        from streamlit_folium import st_folium
+        from shapely.geometry import shape
+        geo = json.loads(geojson_text)
+        if not geo.get("features"):
+            st.info("No change polygons were generated for this scene pair.")
+            return
+        bounds = [shape(feature["geometry"]).bounds for feature in geo["features"]]
+        west, south = min(b[0] for b in bounds), min(b[1] for b in bounds)
+        east, north = max(b[2] for b in bounds), max(b[3] for b in bounds)
+        colors = {
+            "persistent_water": "#2463a6",
+            "newly_inundated": "#e34a33",
+            "receded_water": "#3182bd",
+        }
+        fmap = folium.Map(
+            location=[(south + north) / 2, (west + east) / 2],
+            zoom_start=11, tiles="CartoDB positron",
+        )
+        folium.GeoJson(
+            geo, name="Water change classes",
+            style_function=lambda feature: {
+                "color": colors.get(feature["properties"].get("class_name"), "#777777"),
+                "weight": 1,
+                "fillColor": colors.get(feature["properties"].get("class_name"), "#777777"),
+                "fillOpacity": 0.55,
+            },
+            tooltip=folium.GeoJsonTooltip(fields=["class_name"], aliases=["Change class"]),
+        ).add_to(fmap)
+        folium.LayerControl().add_to(fmap)
+        fmap.fit_bounds([[south, west], [north, east]])
+        st.subheader("Interactive geographical change map")
+        st_folium(fmap, use_container_width=True, height=480, returned_objects=[])
+    except Exception as exc:
+        st.caption(f"Interactive change map unavailable: {exc}")
+
 def change_map_png(change_path):
     """Create a compact, legible categorical change map from the output GeoTIFF."""
     with rasterio.open(change_path) as src:
@@ -247,7 +286,7 @@ def comparison_report_pdf(summary, before_date, after_date, map_png):
         ax_text = fig.add_axes([0.64, 0.30, 0.32, 0.58])
         ax_text.axis("off")
         date_text = (
-            f"Before acquisition: {before_date or 'Not provided'}\\n"
+            f"Before acquisition: {before_date or 'Not provided'}\n"
             f"After acquisition: {after_date or 'Not provided'}"
         )
         area_lines = []
@@ -259,13 +298,13 @@ def comparison_report_pdf(summary, before_date, after_date, map_png):
             value = summary.get(key)
             area_lines.append(f"{label}: {value:.4f} km²" if value is not None else f"{label}: unavailable")
         metrics = (
-            f"{date_text}\\n\\n"
-            f"Before water pixels: {summary.get('before_flood_pixels', 0):,}\\n"
-            f"After water pixels: {summary.get('after_flood_pixels', 0):,}\\n"
-            f"Newly detected pixels: {summary.get('newly_inundated_pixels', 0):,}\\n"
-            f"Receded pixels: {summary.get('receded_water_pixels', 0):,}\\n"
-            f"Valid comparison pixels: {summary.get('valid_pixels', 0):,}\\n\\n"
-            + "\\n".join(area_lines)
+            f"{date_text}\n\n"
+            f"Before water pixels: {summary.get('before_flood_pixels', 0):,}\n"
+            f"After water pixels: {summary.get('after_flood_pixels', 0):,}\n"
+            f"Newly detected pixels: {summary.get('newly_inundated_pixels', 0):,}\n"
+            f"Receded pixels: {summary.get('receded_water_pixels', 0):,}\n"
+            f"Valid comparison pixels: {summary.get('valid_pixels', 0):,}\n\n"
+            + "\n".join(area_lines)
         )
         ax_text.text(0, 1, metrics, va="top", fontsize=11, linespacing=1.55)
         fig.text(0.05, 0.20, "Interpretation", fontsize=12, weight="bold")
@@ -416,7 +455,7 @@ elif page == "Before / after comparison":
                     zip_data = make_zip([bp, bm, ap, am, change, geo, pdf_path, csv_path, map_path], comparison)
                     st.session_state["compare_result"] = {
                         "summary": comparison, "zip": zip_data,
-                        "pdf": pdf_data, "map": map_png, "csv": csv_data,
+                        "pdf": pdf_data, "map": map_png, "csv": csv_data,\n                        "geojson": geo.read_text(encoding="utf-8") if geo.is_file() else "",
                     }
             st.success("Before/after comparison completed.")
         except Exception as exc:
