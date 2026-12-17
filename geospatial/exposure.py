@@ -122,9 +122,21 @@ def summarize_infrastructure_exposure(
     if assets.empty:
         raise ValueError("The uploaded GeoJSON contains no valid geometries.")
     assets = assets.to_crs(flood.crs)
-    metric_crs = assets.estimate_utm_crs()
-    if metric_crs is None:
-        raise ValueError("Could not determine a suitable local metric CRS for distance calculations.")
+    from rasterio.warp import transform_bounds
+    bounds_wgs84 = transform_bounds(
+        flood.crs, "EPSG:4326", *flood.total_bounds, densify_pts=21
+    )
+    center_lon = (bounds_wgs84[0] + bounds_wgs84[2]) / 2
+    center_lat = (bounds_wgs84[1] + bounds_wgs84[3]) / 2
+    if not (-80 <= center_lat <= 84):
+        raise ValueError(
+            "Local UTM distance calculations are supported between 80°S and 84°N. "
+            "Use a suitable polar projection for this study area."
+        )
+    zone = max(1, min(60, int((center_lon + 180) // 6) + 1))
+    metric_crs = rasterio.crs.CRS.from_epsg(
+        (32600 if center_lat >= 0 else 32700) + zone
+    )
 
     assets_metric = assets.to_crs(metric_crs)
     flood_metric = flood.to_crs(metric_crs)
