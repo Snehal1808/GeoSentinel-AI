@@ -246,6 +246,59 @@ def show_change_geojson_map(geojson_text):
     except Exception as exc:
         st.caption(f"Interactive change map unavailable: {exc}")
 
+def show_asset_exposure_map(geojson_text):
+    """Display uploaded infrastructure with direct-overlap and proximity styling."""
+    try:
+        import folium
+        from streamlit_folium import st_folium
+        from shapely.geometry import shape
+
+        geo = json.loads(geojson_text)
+        features = geo.get("features", [])
+        if not features:
+            st.info("No infrastructure geometries are available to map.")
+            return
+        bounds = [shape(feature["geometry"]).bounds for feature in features if feature.get("geometry")]
+        if not bounds:
+            st.info("No valid infrastructure geometries are available to map.")
+            return
+        west = min(item[0] for item in bounds)
+        south = min(item[1] for item in bounds)
+        east = max(item[2] for item in bounds)
+        north = max(item[3] for item in bounds)
+        fmap = folium.Map(
+            location=[(south + north) / 2, (west + east) / 2],
+            zoom_start=12, tiles="CartoDB positron",
+        )
+
+        def style_asset(feature):
+            props = feature.get("properties", {})
+            direct = props.get("directly_exposed") is True
+            nearby = props.get("within_proximity") is True
+            color = "#d73027" if direct else ("#fc8d59" if nearby else "#238b45")
+            return {
+                "color": color, "weight": 3 if direct else 2,
+                "fillColor": color, "fillOpacity": 0.45,
+            }
+
+        folium.GeoJson(
+            geo, name="Infrastructure exposure",
+            style_function=style_asset,
+            tooltip=folium.GeoJsonTooltip(
+                fields=["asset_category", "directly_exposed", "within_proximity"],
+                aliases=["Asset category", "Direct overlap", "Within proximity"],
+                sticky=True,
+            ),
+        ).add_to(fmap)
+        folium.LayerControl().add_to(fmap)
+        fmap.fit_bounds([[south, west], [north, east]])
+        st.subheader("Infrastructure exposure map")
+        st.caption("Red = direct overlap · Orange = within proximity · Green = neither")
+        st_folium(fmap, use_container_width=True, height=480, returned_objects=[])
+    except Exception as exc:
+        st.caption(f"Infrastructure map unavailable: {exc}")
+
+
 def change_map_png(change_path):
     """Create a compact, legible categorical change map from the output GeoTIFF."""
     with rasterio.open(change_path) as src:
@@ -693,6 +746,7 @@ elif page == "Infrastructure exposure":
             f"Proximity threshold: {summary.get('proximity_distance_m', 0):.0f} m · "
             f"Metric calculation CRS: {summary.get('metric_crs', 'Unavailable')}"
         )
+        show_asset_exposure_map(result["geojson"])
         st.subheader("Potential exposure by asset category")
         category_rows = [
             {"Asset category": category, "Total": values["total"],
