@@ -80,7 +80,10 @@ def estimate_population_in_predicted_water(
                 estimated_population = float(
                     np.sum(population[valid], dtype=np.float64) * pixel_area_km2
                 )
-            valid_water_cells = int(np.count_nonzero(water_mask & np.isfinite(population)))
+            valid_water = water_mask & np.isfinite(population) & (population >= 0)
+            if pop_src.nodata is not None:
+                valid_water &= population != pop_src.nodata
+            valid_water_cells = int(np.count_nonzero(valid_water))
             return {
                 "estimated_population_in_predicted_water_cells": round(estimated_population, 2),
                 "population_cells_counted": valid_cells,
