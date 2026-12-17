@@ -1,136 +1,77 @@
 # GeoSentinel AI
 
-Satellite-based disaster intelligence. This starter repository implements **V1: flood segmentation** with a PyTorch U-Net baseline, geospatial raster handling, prediction export, and a Streamlit interface. The repository also reserves clean module boundaries for later building-damage and change-detection work.
+**Satellite-based flood intelligence** built around the existing Sen1Floods11-trained PyTorch U-Net, FastAPI inference service, and Streamlit geospatial dashboard.
 
-## Current scope
+## V1 capabilities
 
-- Sen1Floods11-compatible semantic segmentation training notebook for Google Colab.
-- U-Net baseline for binary flood / non-flood segmentation.
-- GeoTIFF prediction with CRS and affine transform preservation.
-- Optional conversion of flood masks to GeoJSON polygons.
-- Streamlit interface for GeoTIFF inference and visualization.
-- FastAPI inference endpoint.
-- Evaluation: IoU, Dice, precision, recall, F1.
+- Flood/water segmentation from two-band Sentinel-1 VV/VH GeoTIFF imagery.
+- Reuses the existing `artifacts/best_flood_unet.pth` checkpoint; no retraining is needed.
+- Tiled inference with per-chip 2nd–98th percentile normalization matching the Colab training pipeline.
+- Georeferenced flood probability and binary-mask GeoTIFFs.
+- GeoJSON flood polygons and CRS-aware approximate flood-area estimates.
+- Before/after screening by applying the same U-Net to both co-registered scenes and differencing the masks.
+- Potential infrastructure exposure screening against a user-provided GeoJSON FeatureCollection.
+- Downloadable ZIP analysis outputs and documented FastAPI endpoints.
 
-**Important:** This is a V1 flood-mapping implementation, not a validated emergency-response system. Predictions need human review. The xBD building-damage and Siamese change-detection modules are intentionally not implemented as trained models in this first release.
+**Scope:** Sen1Floods11 labels water extent; the model does not prove that all detected water is newly flooded. This project does not yet include a trained building-localization/damage-classification model, a Siamese neural change detector, or verified road accessibility analysis. Outputs require human review and are not official emergency-response products.
 
-## Quick start
+## Existing model checkpoint
 
-### 1. Environment
+`artifacts/best_flood_unet.pth` is the already-trained checkpoint, with 2 input channels, base width 16, best validation IoU 0.5236 at epoch 21. The app loads this checkpoint directly. Do not retrain unless you intentionally change the model or training data.
 
-Python 3.10 or 3.11 is recommended.
+## Run locally (Windows)
 
-```bash
-python -m venv .venv
-# Windows:
+Python 3.10 or 3.11 recommended.
+
+```powershell
+py -3.11 -m venv .venv
 .venv\Scripts\activate
-# macOS/Linux:
-source .venv/bin/activate
-
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-For GPU training, install the CUDA-compatible PyTorch build from https://pytorch.org/get-started/locally/.
+Start the API in Terminal 1:
 
-### 2. Train in Google Colab
+```powershell
+uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
 
-1. Open `notebooks/GeoSentinel_Flood_Training.ipynb` in Google Colab.
-2. Set Runtime → Change runtime type → T4 GPU (or another available GPU).
-3. Follow the notebook's dataset setup cell. It supports:
-   - uploading a prepared Sen1Floods11 directory/ZIP to Google Drive, or
-   - pointing `DATA_ROOT` at an already extracted dataset.
-4. Inspect the dataset layout and set the image/mask subdirectories and filename matching rules if your downloaded release differs.
-5. Run the notebook top-to-bottom.
-6. Download `best_flood_unet.pth` and place it in `artifacts/`.
+Start Streamlit in Terminal 2:
 
-Dataset source: https://github.com/cloudtostreet/Sen1Floods11
-
-Sen1Floods11 distributions and mirrors may have different folder layouts. The notebook deliberately asks you to inspect the extracted files rather than silently assuming one fixed archive layout. Use the dataset's official documentation and terms.
-
-### 3. Run the Streamlit app
-
-```bash
+```powershell
 streamlit run app.py
 ```
 
-Upload a georeferenced GeoTIFF. The model expects the same input channel convention used during training. For the included baseline notebook, configure the channel count to match the selected Sentinel-1 bands (the default notebook configuration is 2 channels; change it if your data differs).
+Open dashboard: http://localhost:8501  
+API documentation: http://127.0.0.1:8000/docs
 
-### 4. Run the API
+## API endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | API and checkpoint health |
+| GET | `/api/v1/model` | Checkpoint metadata |
+| POST | `/api/v1/analyze` | Flood segmentation and result ID |
+| POST | `/api/v1/compare` | Run model on two co-registered scenes and compare masks |
+| POST | `/api/v1/exposure` | Intersect a flood mask with infrastructure GeoJSON |
+| GET | `/results/{result_id}/download` | Download result ZIP |
+
+Set `GEOSENTINEL_API_URL` on the Streamlit host to the FastAPI base URL. Configure `MODEL_PATH` on the API host if the checkpoint is stored elsewhere.
+
+## Input requirements
+
+- GeoTIFF with at least two bands: VV in band 1 and VH in band 2, in training order.
+- Compatible Sentinel-1 calibration, terrain correction and scaling convention.
+- A valid CRS for geospatial exports and area estimation.
+- Before/after comparison requires matching CRS, affine transform, dimensions and pixel alignment.
+- Infrastructure input must be a GeoJSON FeatureCollection.
+
+## Evaluation provenance
+
+Reported from the Colab training run: validation IoU 52.36%; held-out test IoU 47.26%, Dice/F1 64.18%, precision 78.87%, recall 54.11%. These are results on the Sen1Floods11 split, not a performance guarantee on arbitrary geographic regions.
+
+## Tests
 
 ```bash
-uvicorn backend.main:app --reload
+pytest -q
 ```
-
-Open `http://127.0.0.1:8000/docs`.
-
-## Dataset organization
-
-The notebook supports paired image and mask directories. A typical normalized layout is:
-
-```text
-data/
-  train/
-    images/
-      scene_001.tif
-    masks/
-      scene_001.tif
-  val/
-    images/
-    masks/
-  test/
-    images/
-    masks/
-```
-
-- Images: multi-band GeoTIFFs or NumPy arrays, with one file per scene/tile.
-- Masks: single-band raster with flood pixels encoded as `1` and background/non-flood as `0`.
-- No-data / unlabeled pixels should be encoded as `255` and ignored in loss/metrics.
-
-If the original release uses another layout or label encoding, adapt the notebook's `PAIRING` and `MASK_MAPPING` cells. Do not assume every non-zero value is flood without inspecting labels.
-
-## Model input contract
-
-- Raster input: `C × H × W`, float32.
-- Default normalization: per-channel robust percentile scaling (2nd–98th percentile) for each tile. For reproducible deployment, use the same preprocessing as training.
-- Output: flood probability in `[0, 1]`; threshold defaults to `0.5`.
-- Model checkpoint stores channel count, normalization metadata, and model state.
-
-## Geospatial outputs
-
-The app/API can export:
-- a GeoTIFF flood probability raster,
-- a binary GeoTIFF mask,
-- a GeoJSON polygon layer when `geopandas`/`shapely` are available.
-
-The exported rasters inherit the input CRS and transform. Area calculations should use an appropriate projected CRS; do not interpret square degrees as square metres.
-
-## Repository map
-
-```text
-GeoSentinel-AI/
-├── app.py
-├── requirements.txt
-├── backend/
-├── frontend/
-├── geospatial/
-├── models/flood/
-├── notebooks/GeoSentinel_Flood_Training.ipynb
-├── tests/
-├── utils/
-└── artifacts/
-```
-
-## Planned next versions
-
-- V2: xBD building localization + damage classification.
-- V3: paired-image change detection (Siamese U-Net).
-- V4: multi-sensor fusion, confidence/uncertainty, temporal monitoring.
-- V5: integrated disaster assessment reporting and deployment hardening.
-
-## Limitations
-
-- The included model is a research baseline, not a certified flood product.
-- Sentinel-1 preprocessing is sensor- and product-dependent. Apply the same calibration, terrain correction, speckle handling, polarization selection, and scaling convention to training and inference data.
-- A binary segmentation model may confuse permanent water, radar shadow, and flooded land unless the label scheme and training examples address these cases.
-- Cloud masking is relevant to optical imagery, not a substitute for SAR preprocessing.
-- Infrastructure intersections indicate potential exposure, not proof of road inaccessibility.

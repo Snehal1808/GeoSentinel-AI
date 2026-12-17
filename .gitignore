@@ -2,14 +2,12 @@
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
+.pytest_cache/
 .env
+.streamlit/secrets.toml
 data/
 datasets/
 *.tif
 *.tiff
 *.zip
-*.pth
 *.pt
-artifacts/*
-!artifacts/README.md
-.streamlit/secrets.toml
