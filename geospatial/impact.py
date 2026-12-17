@@ -32,7 +32,7 @@ def _metric_crs(mask_path: str | Path) -> CRS:
     with rasterio.open(mask_path) as src:
         if src.crs is None:
             raise ValueError("Flood mask has no CRS; cannot calculate spatial exposure.")
-        bounds = rasterio.warp.transform_bounds(
+        bounds = transform_bounds(
             src.crs, "EPSG:4326", *src.bounds, densify_pts=21
         )
     lon = (bounds[0] + bounds[2]) / 2
@@ -186,7 +186,7 @@ def assess_infrastructure_impact(
         })
         records.append({
             **props,
-            "geometry": mapping(gpd.GeoSeries([row.geometry], crs=assets.crs).to_crs("EPSG:4326").iloc[0]),
+            "geometry": mapping(gpd.GeoSeries([row.geometry], crs=metric_crs).to_crs("EPSG:4326").iloc[0]),
         })
 
     if not records:
