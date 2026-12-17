@@ -11,3 +11,6 @@ datasets/
 *.tiff
 *.zip
 *.pt
+# The current project checkpoint is already tracked; ignore future weight files.
+*.pth
+!artifacts/best_flood_unet.pth

@@ -25,7 +25,8 @@ def summarize_infrastructure_exposure(mask_path, geojson_path):
     assets_wgs84 = assets.to_crs("EPSG:4326")
     records = []
     for _, row in assets_wgs84.iterrows():
-        props = {k: v for k, v in row.drop(labels="geometry").to_dict().items()}
+        props = {k: (v.item() if hasattr(v, "item") else v)
+                 for k, v in row.drop(labels="geometry").to_dict().items()}
         records.append({**props, "geometry": mapping(row.geometry)})
     return {"asset_count": int(len(assets)),
             "potentially_exposed_assets": int(assets["potentially_exposed"].sum()),
