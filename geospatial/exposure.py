@@ -276,6 +276,7 @@ def summarize_population_exposure(
             "resampling": pop_resampling,
             "src_nodata": population.nodata,
             "nodata": -9999.0,
+            "dtype": "float32",
             "init_dest_nodata": True,
         }
         mask_options = {
@@ -288,21 +289,26 @@ def summarize_population_exposure(
         with WarpedVRT(population, **pop_options) as pop_grid, WarpedVRT(
             flood, **mask_options
         ) as mask_grid:
-            population_values = pop_grid.read(1).astype("float64")
-            water_values = mask_grid.read(1)
-            valid = (
-                (water_values == 1)
-                & np.isfinite(population_values)
-                & (population_values >= 0)
-            )
-            if pop_grid.nodata is not None:
-                valid &= population_values != pop_grid.nodata
-            if not valid.any():
+            raw_sum = 0.0
+            valid_cell_count = 0
+            for _, window in pop_grid.block_windows(1):
+                population_values = pop_grid.read(1, window=window).astype("float64")
+                water_values = mask_grid.read(1, window=window)
+                valid = (
+                    (water_values == 1)
+                    & np.isfinite(population_values)
+                    & (population_values >= 0)
+                )
+                if pop_grid.nodata is not None:
+                    valid &= population_values != pop_grid.nodata
+                if valid.any():
+                    raw_sum += float(population_values[valid].sum())
+                    valid_cell_count += int(valid.sum())
+            if valid_cell_count == 0:
                 raise ValueError(
                     "No valid population-raster cells overlap the predicted flood mask. "
                     "Check that both datasets cover the same location."
                 )
-            raw_sum = float(population_values[valid].sum())
             pixel_area_m2 = abs(
                 pop_grid.transform.a * pop_grid.transform.e
                 - pop_grid.transform.b * pop_grid.transform.d
@@ -314,7 +320,7 @@ def summarize_population_exposure(
             return {
                 "population_exposure_estimate": estimate,
                 "population_value_mode": value_mode,
-                "valid_population_cells_in_flood_mask": int(valid.sum()),
+                "valid_population_cells_in_flood_mask": valid_cell_count,
                 "population_raster_crs": population.crs.to_string(),
                 "analysis_crs": target_crs.to_string(),
                 "population_pixel_area_m2": float(pixel_area_m2),
