@@ -225,3 +225,102 @@ def summarize_infrastructure_exposure(
             "service disruption, passability, or real-world flood depth."
         ),
     }
+
+
+def summarize_population_exposure(
+    mask_path: str | Path,
+    population_raster_path: str | Path,
+    value_mode: str = "people_per_pixel",
+) -> dict[str, Any]:
+    """Estimate population represented by raster cells intersecting predicted water.
+
+    The population raster must contain non-negative values and a valid CRS.
+    For people_per_pixel, cell values are summed. For people_per_km2, density
+    values are multiplied by projected cell area. Results are approximate and
+    inherit the source population dataset's date, resolution and uncertainty.
+    """
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    from rasterio.warp import calculate_default_transform, transform_bounds
+
+    if value_mode not in {"people_per_pixel", "people_per_km2"}:
+        raise ValueError("Population value mode must be people_per_pixel or people_per_km2.")
+
+    with rasterio.open(mask_path) as flood, rasterio.open(population_raster_path) as population:
+        if flood.crs is None or population.crs is None:
+            raise ValueError("Both flood mask and population raster must have valid CRS metadata.")
+        if population.count < 1:
+            raise ValueError("Population raster contains no data bands.")
+
+        bounds = transform_bounds(
+            population.crs, "EPSG:4326", *population.bounds, densify_pts=21
+        )
+        center_lon = (bounds[0] + bounds[2]) / 2
+        center_lat = (bounds[1] + bounds[3]) / 2
+        zone = max(1, min(60, int((center_lon + 180) // 6) + 1))
+        target_crs = rasterio.crs.CRS.from_epsg(
+            (32600 if center_lat >= 0 else 32700) + zone
+        )
+        transform, width, height = calculate_default_transform(
+            population.crs, target_crs, population.width, population.height,
+            *population.bounds,
+        )
+        if width <= 0 or height <= 0:
+            raise ValueError("Could not create a projected population grid.")
+
+        pop_resampling = (
+            Resampling.bilinear if value_mode == "people_per_km2" else Resampling.nearest
+        )
+        pop_options = {
+            "crs": target_crs, "transform": transform, "width": width, "height": height,
+            "resampling": pop_resampling,
+            "src_nodata": population.nodata,
+            "nodata": -9999.0,
+            "init_dest_nodata": True,
+        }
+        mask_options = {
+            "crs": target_crs, "transform": transform, "width": width, "height": height,
+            "resampling": Resampling.nearest,
+            "src_nodata": flood.nodata if flood.nodata is not None else 255,
+            "nodata": 255,
+            "init_dest_nodata": True,
+        }
+        with WarpedVRT(population, **pop_options) as pop_grid, WarpedVRT(
+            flood, **mask_options
+        ) as mask_grid:
+            population_values = pop_grid.read(1).astype("float64")
+            water_values = mask_grid.read(1)
+            valid = (
+                (water_values == 1)
+                & np.isfinite(population_values)
+                & (population_values >= 0)
+            )
+            if pop_grid.nodata is not None:
+                valid &= population_values != pop_grid.nodata
+            if not valid.any():
+                raise ValueError(
+                    "No valid population-raster cells overlap the predicted flood mask. "
+                    "Check that both datasets cover the same location."
+                )
+            raw_sum = float(population_values[valid].sum())
+            pixel_area_m2 = abs(
+                pop_grid.transform.a * pop_grid.transform.e
+                - pop_grid.transform.b * pop_grid.transform.d
+            )
+            estimate = (
+                raw_sum * pixel_area_m2 / 1_000_000
+                if value_mode == "people_per_km2" else raw_sum
+            )
+            return {
+                "population_exposure_estimate": estimate,
+                "population_value_mode": value_mode,
+                "valid_population_cells_in_flood_mask": int(valid.sum()),
+                "population_raster_crs": population.crs.to_string(),
+                "analysis_crs": target_crs.to_string(),
+                "population_pixel_area_m2": float(pixel_area_m2),
+                "note": (
+                    "Approximate population represented by raster cells intersecting predicted water. "
+                    "This is not a count of confirmed affected people, does not account for building "
+                    "occupancy or flood depth, and depends on population raster date, resolution and quality."
+                ),
+            }
