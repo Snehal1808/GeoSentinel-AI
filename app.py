@@ -596,6 +596,21 @@ elif page == "Infrastructure exposure":
         "Infrastructure GeoJSON (buildings, roads, hospitals, schools, utilities, etc.)",
         type=["geojson", "json"], key="exposure_assets"
     )
+    population_file = st.file_uploader(
+        "Optional gridded population GeoTIFF",
+        type=["tif", "tiff"], key="impact_population",
+        help="Use a public gridded population raster covering the same area as the flood mask.",
+    )
+    population_mode = st.selectbox(
+        "Population raster values",
+        options=["people_per_pixel", "people_per_km2"],
+        format_func=lambda value: (
+            "People per pixel (population count)" if value == "people_per_pixel"
+            else "People per km² (density)"
+        ),
+        help="Choose the units documented by the population dataset. Density mode requires a projected metre-based CRS.",
+        key="impact_population_mode",
+    )
 
     asset_type_field = None
     if assets_file is not None:
@@ -640,6 +655,13 @@ elif page == "Infrastructure exposure":
                     assessment = assess_infrastructure_impact(
                         mask_path, assets_path, asset_type_field=asset_type_field
                     )
+                    population_summary = None
+                    if population_file is not None:
+                        from geospatial.population import estimate_population_in_predicted_water
+                        population_path = save_upload(population_file, folder, "population.tif")
+                        population_summary = estimate_population_in_predicted_water(
+                            mask_path, population_path, value_mode=population_mode
+                        )
                     records = assessment["assets"]
                     collection = {
                         "type": "FeatureCollection",
@@ -653,6 +675,7 @@ elif page == "Infrastructure exposure":
                         ],
                     }
                     public_summary = {key: value for key, value in assessment.items() if key != "assets"}
+                    public_summary["population_overlay"] = population_summary
                     csv_buffer = io.StringIO()
                     csv_fields = [
                         "asset_type", "priority_group", "potentially_exposed",
@@ -679,14 +702,12 @@ elif page == "Infrastructure exposure":
                         archive.writestr("infrastructure_impact.geojson", geojson_text)
                         archive.writestr("asset_level_exposure.csv", csv_text)
                         archive.writestr("summary.json", json.dumps(public_summary, indent=2, default=str))
-                    st.session_state["exposure_result"] = {
+                        if population_summary is not None:\n                            archive.writestr("population_overlay.json", json.dumps(population_summary, indent=2, default=str))\n                    st.session_state["exposure_result"] = {
                         "summary": public_summary,
                         "assets": records,
                         "zip": zip_buffer.getvalue(),
                         "csv": csv_text,
-                        "geojson": geojson_text,
-                    }
-            st.success("Infrastructure impact assessment completed.")
+                        "geojson": geojson_text,\n                        "population": population_summary,\n                    }\n            st.success("Infrastructure impact assessment completed.")
         except Exception as exc:
             st.error(f"Infrastructure assessment failed: {type(exc).__name__}: {exc}")
             st.exception(exc)
@@ -705,6 +726,18 @@ elif page == "Infrastructure exposure":
         proximity_cols[1].metric("Not intersecting water", f'{summary.get("not_intersecting_assets", 0):,}')
         st.caption(f"Distances and fractions calculated in {summary.get('metric_crs', 'local metric CRS')}.")
         st.warning(summary.get("note", ""))
+        population_summary = summary.get("population_overlay")
+        if population_summary:
+            st.subheader("Gridded population overlay")
+            st.metric(
+                "Estimated population in predicted-water cells",
+                f"{population_summary['estimated_population_in_predicted_water_cells']:,.0f}",
+            )
+            st.caption(
+                f"{population_summary['population_cells_counted']:,} population cells counted · "
+                f"Mode: {population_summary['population_value_mode']}"
+            )
+            st.warning(population_summary["limitation"])
         with st.expander("Exposure breakdown by asset type", expanded=True):
             st.json(summary.get("asset_type_breakdown", {}))
         with st.expander("Potentially exposed priority groups"):
