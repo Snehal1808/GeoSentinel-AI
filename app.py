@@ -752,13 +752,15 @@ else:
     st.markdown("""
     **Implemented:** Sen1Floods11-trained U-Net water-extent segmentation, tiled inference,
     georeferenced probability and mask GeoTIFFs, GeoJSON polygon exports, CRS-aware area estimates,
-    before/after water-mask screening, rule-based flood-event intelligence, infrastructure exposure
-    screening and downloadable reports.
+    before/after water-mask screening, rule-based flood-event intelligence, infrastructure category
+    and proximity screening, road-overlap metrics, optional raster-based population exposure and
+    downloadable GeoJSON/CSV/ZIP reports.
 
     **Limitations:** Sen1Floods11 labels water extent and cannot always distinguish permanent water
     from newly inundated water. Before/after analysis is mask differencing, not a Siamese model.
-    Event screening tiers are configurable area-based heuristics, not official severity classes.
-    There is no trained building-damage classifier or verified road-accessibility model.
+    Event tiers are configurable heuristics, not official severity classes. Infrastructure overlap
+    does not confirm damage or road closure. Population estimates are approximate and depend on the
+    uploaded population raster. There is no trained building-damage or flood-depth model.
 
     **Responsible use:** Confirm acquisition dates, calibration, preprocessing and CRS alignment.
     This research prototype is not an official emergency-management product.
