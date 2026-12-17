@@ -1,5 +1,6 @@
 """GeoSentinel AI: Streamlit-only flood analysis; no remote API required."""
 import io
+import csv
 import json
 import os
 import tempfile
@@ -7,6 +8,9 @@ import zipfile
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+from matplotlib.patches import Patch
+from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 import rasterio
 import streamlit as st
@@ -16,7 +20,7 @@ from rasterio.warp import transform_bounds
 from models.flood.inference import predict_geotiff, load_model
 from geospatial.polygonize import mask_to_geojson
 from geospatial.area import calculate_flood_area
-from geospatial.change import compare_masks
+from geospatial.change import compare_masks, calculate_change_areas
 
 st.set_page_config(page_title="GeoSentinel AI", page_icon="🛰️", layout="wide")
 ROOT = Path(__file__).resolve().parent
@@ -201,6 +205,93 @@ def show_prediction_result(result):
     with st.expander("Full analysis metadata"):
         st.json(summary)
 
+
+def change_map_png(change_path):
+    """Create a compact, legible categorical change map from the output GeoTIFF."""
+    with rasterio.open(change_path) as src:
+        scale = min(1.0, 1200 / max(src.width, src.height))
+        data = src.read(
+            1,
+            out_shape=(max(1, int(src.height * scale)), max(1, int(src.width * scale))),
+            resampling=Resampling.nearest,
+        )
+    shown = np.ma.masked_equal(data, 255)
+    cmap = ListedColormap(["#d9d9d9", "#2463a6", "#e34a33", "#3182bd"])
+    fig, ax = plt.subplots(figsize=(10, 7))
+    ax.imshow(shown, cmap=cmap, vmin=-0.5, vmax=3.5, interpolation="nearest")
+    ax.set_title("Sentinel-1 water-extent change classes")
+    ax.axis("off")
+    legend = [
+        Patch(facecolor="#d9d9d9", label="Unchanged / no detected water"),
+        Patch(facecolor="#2463a6", label="Persistent water"),
+        Patch(facecolor="#e34a33", label="Newly detected water"),
+        Patch(facecolor="#3182bd", label="Receded water"),
+    ]
+    ax.legend(handles=legend, loc="lower center", bbox_to_anchor=(0.5, -0.04),
+              ncol=2, frameon=True)
+    fig.tight_layout()
+    output = io.BytesIO()
+    fig.savefig(output, format="png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return output.getvalue()
+
+def comparison_report_pdf(summary, before_date, after_date, map_png):
+    """Build a concise PDF report using the existing Matplotlib dependency."""
+    output = io.BytesIO()
+    with PdfPages(output) as pdf:
+        fig = plt.figure(figsize=(11.7, 8.3))
+        fig.suptitle("GeoSentinel AI — Before/After Flood Screening", fontsize=19, y=0.97)
+        ax_map = fig.add_axes([0.05, 0.28, 0.55, 0.62])
+        ax_map.imshow(plt.imread(io.BytesIO(map_png)))
+        ax_map.axis("off")
+        ax_text = fig.add_axes([0.64, 0.30, 0.32, 0.58])
+        ax_text.axis("off")
+        date_text = (
+            f"Before acquisition: {before_date or 'Not provided'}\\n"
+            f"After acquisition: {after_date or 'Not provided'}"
+        )
+        area_lines = []
+        for key, label in [
+            ("newly_inundated_km2", "Newly detected water"),
+            ("receded_water_km2", "Receded water"),
+            ("persistent_water_km2", "Persistent water"),
+        ]:
+            value = summary.get(key)
+            area_lines.append(f"{label}: {value:.4f} km²" if value is not None else f"{label}: unavailable")
+        metrics = (
+            f"{date_text}\\n\\n"
+            f"Before water pixels: {summary.get('before_flood_pixels', 0):,}\\n"
+            f"After water pixels: {summary.get('after_flood_pixels', 0):,}\\n"
+            f"Newly detected pixels: {summary.get('newly_inundated_pixels', 0):,}\\n"
+            f"Receded pixels: {summary.get('receded_water_pixels', 0):,}\\n"
+            f"Valid comparison pixels: {summary.get('valid_pixels', 0):,}\\n\\n"
+            + "\\n".join(area_lines)
+        )
+        ax_text.text(0, 1, metrics, va="top", fontsize=11, linespacing=1.55)
+        fig.text(0.05, 0.20, "Interpretation", fontsize=12, weight="bold")
+        fig.text(0.05, 0.15, summary.get("interpretation", ""), fontsize=9, wrap=True)
+        fig.text(
+            0.05, 0.06,
+            "Caution: model-derived water-mask differences are not independently verified flood extent. "
+            "Confirm acquisition dates, orbit, calibration, preprocessing, co-registration and seasonal/permanent water.",
+            fontsize=8, wrap=True,
+        )
+        pdf.savefig(fig, bbox_inches="tight")
+        plt.close(fig)
+    output.seek(0)
+    return output.getvalue()
+
+def comparison_csv(summary, before_date, after_date):
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["metric", "value", "unit"])
+    writer.writerow(["before_acquisition_date", before_date or "not provided", "date"])
+    writer.writerow(["after_acquisition_date", after_date or "not provided", "date"])
+    for key, value in summary.items():
+        if isinstance(value, (str, int, float)) or value is None:
+            writer.writerow([key, value, ""])
+    return output.getvalue()
+
 with st.sidebar:
     st.title("🛰️ GeoSentinel AI")
     st.caption("Satellite flood intelligence")
@@ -262,73 +353,133 @@ if page == "Flood analysis":
 
 elif page == "Before / after comparison":
     st.subheader("Before / after water-extent screening")
-    st.info("The same U-Net is run independently on both co-registered scenes. Masks are differenced; "
-            "this is not a Siamese change-detection model.")
+    st.info(
+        "The same U-Net is run independently on both co-registered scenes. "
+        "The after mask is aligned to the before-scene grid using nearest-neighbour resampling. "
+        "This is mask differencing, not a Siamese change-detection model."
+    )
     before = st.file_uploader("Before-disaster Sentinel-1 GeoTIFF", type=["tif", "tiff"], key="before")
     after = st.file_uploader("After-disaster Sentinel-1 GeoTIFF", type=["tif", "tiff"], key="after")
+    date_cols = st.columns(2)
+    before_date = date_cols[0].date_input("Before acquisition date (optional)", value=None, key="before_date")
+    after_date = date_cols[1].date_input("After acquisition date (optional)", value=None, key="after_date")
     threshold = st.slider("Flood threshold for both scenes", 0.05, 0.95, 0.50, 0.05, key="compare_threshold")
     if st.button("Compare scenes", type="primary", disabled=(before is None or after is None or not model_ready)):
         try:
-            with st.spinner("Running inference on both scenes…"):
+            if before_date and after_date and after_date <= before_date:
+                raise ValueError("The after acquisition date must be later than the before acquisition date.")
+            with st.spinner("Validating, segmenting and aligning both scenes…"):
                 with tempfile.TemporaryDirectory(prefix="geosentinel_compare_") as folder:
                     bpath = save_upload(before, folder, "before.tif")
                     apath = save_upload(after, folder, "after.tif")
                     bi = inspect_raster(bpath)
                     ai = inspect_raster(apath)
                     before_geo, after_geo, overlap_bounds = validate_scene_overlap(bpath, apath)
-                    st.write("**Scene coverage check**")
-                    coverage_cols = st.columns(2)
-                    coverage_cols[0].caption(
-                        f"Before: {before_geo['width']} × {before_geo['height']} · "
-                        f"{before_geo['crs']} · bounds {tuple(round(v, 4) for v in before_geo['bounds'])}"
-                    )
-                    coverage_cols[1].caption(
-                        f"After: {after_geo['width']} × {after_geo['height']} · "
-                        f"{after_geo['crs']} · bounds {tuple(round(v, 4) for v in after_geo['bounds'])}"
-                    )
-                    st.success(
-                        "The scenes have overlapping geographic coverage. "
-                        f"Approximate overlap (lon/lat): {tuple(round(v, 4) for v in overlap_bounds)}"
-                    )
                     if bi[3] == "Missing CRS" or ai[3] == "Missing CRS":
-                        raise ValueError(
-                            "Both scenes must have a valid CRS. Re-export the Sentinel-1 TIFFs "
-                            "with their original georeferencing before comparison."
-                        )
+                        raise ValueError("Both scenes must have a valid CRS for geographic comparison.")
                     bs, bp, bm, _ = predict_scene(bpath, folder, threshold, "before_")
                     ass, ap, am, _ = predict_scene(apath, folder, threshold, "after_")
                     change = Path(folder) / "change_classes.tif"
                     geo = Path(folder) / "change.geojson"
-                    # GeoJSON requires a real CRS. Keep pixel-level comparison
-                    # outputs available when either input is unreferenced.
-                    has_crs = bi[3] != "Missing CRS" and ai[3] != "Missing CRS"
-                    comparison = compare_masks(bm, am, change, geo if has_crs else None)
+                    comparison = compare_masks(bm, am, change, geo)
+                    comparison.update(calculate_change_areas(change))
                     comparison["threshold"] = threshold
-                    comparison["geojson_available"] = has_crs
-                    if not has_crs:
-                        comparison["geojson_note"] = (
-                            "One or both input TIFFs have no CRS. Pixel-level "
-                            "comparison is available, but geographic change polygons "
-                            "cannot be exported."
-                        )
-                    zip_data = make_zip([bp, bm, ap, am, change, geo], comparison)
-                    st.session_state["compare_result"] = {"summary": comparison, "zip": zip_data}
+                    comparison["before_filename"] = before.name
+                    comparison["after_filename"] = after.name
+                    comparison["before_acquisition_date"] = before_date.isoformat() if before_date else None
+                    comparison["after_acquisition_date"] = after_date.isoformat() if after_date else None
+                    comparison["before_scene_crs"] = before_geo["crs"]
+                    comparison["after_scene_crs"] = after_geo["crs"]
+                    comparison["before_scene_bounds_lonlat"] = before_geo["bounds"]
+                    comparison["after_scene_bounds_lonlat"] = after_geo["bounds"]
+                    comparison["overlap_bounds_lonlat"] = overlap_bounds
+                    comparison["before_dimensions"] = [before_geo["width"], before_geo["height"]]
+                    comparison["after_dimensions"] = [after_geo["width"], after_geo["height"]]
+                    comparison["date_interval_days"] = (
+                        (after_date - before_date).days if before_date and after_date else None
+                    )
+                    comparison["interpretation"] = (
+                        "Model-derived pixel-level water-mask change on the before-scene grid. "
+                        "Newly detected water is not automatically confirmed flooding; check acquisition "
+                        "dates, relative orbit, radiometric calibration, preprocessing, co-registration "
+                        "and permanent/seasonal water."
+                    )
+                    map_png = change_map_png(change)
+                    pdf_data = comparison_report_pdf(comparison, before_date, after_date, map_png)
+                    csv_data = comparison_csv(comparison, before_date, after_date)
+                    pdf_path = Path(folder) / "geosentinel_comparison_report.pdf"
+                    csv_path = Path(folder) / "comparison_metrics.csv"
+                    map_path = Path(folder) / "change_detection_map.png"
+                    pdf_path.write_bytes(pdf_data)
+                    csv_path.write_text(csv_data, encoding="utf-8")
+                    map_path.write_bytes(map_png)
+                    zip_data = make_zip([bp, bm, ap, am, change, geo, pdf_path, csv_path, map_path], comparison)
+                    st.session_state["compare_result"] = {
+                        "summary": comparison, "zip": zip_data,
+                        "pdf": pdf_data, "map": map_png, "csv": csv_data,
+                    }
             st.success("Before/after comparison completed.")
         except Exception as exc:
             st.error(f"Comparison failed: {type(exc).__name__}: {exc}")
             st.exception(exc)
     if st.session_state.get("compare_result"):
-        summary = st.session_state["compare_result"]["summary"]
+        result = st.session_state["compare_result"]
+        summary = result["summary"]
+        st.subheader("Change-detection map")
+        st.image(result["map"], use_container_width=True)
+        st.caption("Red = newly detected water · Blue = receded water · Dark blue = persistent water. "
+                   "Grey = unchanged / no detected water; nodata is transparent.")
+        st.subheader("Pixel-level results")
         cols = st.columns(4)
         cols[0].metric("Before water pixels", f'{summary.get("before_flood_pixels", 0):,}')
         cols[1].metric("After water pixels", f'{summary.get("after_flood_pixels", 0):,}')
-        cols[2].metric("Newly detected water pixels", f'{summary.get("newly_inundated_pixels", 0):,}')
-        cols[3].metric("Receded water pixels", f'{summary.get("receded_water_pixels", 0):,}')
+        cols[2].metric("Newly detected water", f'{summary.get("newly_inundated_pixels", 0):,}')
+        cols[3].metric("Receded water", f'{summary.get("receded_water_pixels", 0):,}')
+        st.subheader("Estimated area by change class")
+        if summary.get("area_available"):
+            area_cols = st.columns(3)
+            area_cols[0].metric("Newly detected water", f'{summary["newly_inundated_km2"]:.4f} km²')
+            area_cols[1].metric("Receded water", f'{summary["receded_water_km2"]:.4f} km²')
+            area_cols[2].metric("Persistent water", f'{summary["persistent_water_km2"]:.4f} km²')
+            st.caption(f"Area calculated after nearest-neighbour reprojection to {summary['area_crs']}.")
+        else:
+            st.warning(summary.get("area_note", "Area calculation unavailable."))
+        if summary.get("date_interval_days") is not None:
+            st.caption(
+                f"Acquisition interval: {summary['date_interval_days']} days "
+                f"({summary['before_acquisition_date']} → {summary['after_acquisition_date']})."
+            )
+        else:
+            st.warning("Acquisition dates were not supplied. Add the actual satellite acquisition dates when interpreting this comparison.")
         st.caption(summary.get("interpretation", ""))
-        if summary.get("geojson_note"):
-            st.warning(summary["geojson_note"])
-        st.download_button("Download comparison outputs", st.session_state["compare_result"]["zip"],
-                           "geosentinel_comparison.zip", "application/zip")
+        with st.expander("Scene metadata and quality checks"):
+            st.json({
+                "before_file": summary.get("before_filename"),
+                "after_file": summary.get("after_filename"),
+                "before_crs": summary.get("before_scene_crs"),
+                "after_crs": summary.get("after_scene_crs"),
+                "before_dimensions": summary.get("before_dimensions"),
+                "after_dimensions": summary.get("after_dimensions"),
+                "before_bounds_lonlat": summary.get("before_scene_bounds_lonlat"),
+                "after_bounds_lonlat": summary.get("after_scene_bounds_lonlat"),
+                "overlap_bounds_lonlat": summary.get("overlap_bounds_lonlat"),
+                "comparison_grid": summary.get("comparison_grid"),
+                "valid_pixels": summary.get("valid_pixels"),
+                "threshold": summary.get("threshold"),
+            })
+        download_cols = st.columns(3)
+        download_cols[0].download_button(
+            "Download PDF report", result["pdf"], "geosentinel_comparison_report.pdf",
+            "application/pdf", use_container_width=True,
+        )
+        download_cols[1].download_button(
+            "Download metrics CSV", result["csv"], "geosentinel_comparison_metrics.csv",
+            "text/csv", use_container_width=True,
+        )
+        download_cols[2].download_button(
+            "Download all outputs (ZIP)", result["zip"], "geosentinel_comparison_outputs.zip",
+            "application/zip", type="primary", use_container_width=True,
+        )
 
 elif page == "Infrastructure exposure":
     st.subheader("Potential infrastructure exposure")
