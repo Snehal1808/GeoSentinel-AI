@@ -59,9 +59,31 @@ def predict_scene(source, folder, threshold, prefix=""):
     info = predict_geotiff(source, str(MODEL_PATH), prob, mask, threshold=threshold,
                            tile_size=256, overlap=32, batch_size=1, output_chunk_rows=256)
     polygon = Path(folder) / f"{prefix}flood_polygons.geojson"
-    count = mask_to_geojson(mask, polygon)
     area = calculate_flood_area(mask)
-    summary = {**info, **area, "polygon_features": count, "source_filename": Path(source).name}
+    # A raster without a CRS can still be segmented and downloaded, but its
+    # pixels cannot be converted into trustworthy longitude/latitude polygons.
+    try:
+        count = mask_to_geojson(mask, polygon)
+        geojson_available = True
+        geojson_note = None
+    except ValueError as exc:
+        if "has no CRS" not in str(exc):
+            raise
+        polygon.unlink(missing_ok=True)
+        count = 0
+        geojson_available = False
+        geojson_note = (
+            "The uploaded TIFF has no CRS. Segmentation and GeoTIFF downloads "
+            "are available, but GeoJSON polygons and map display are disabled. "
+            "Use a georeferenced Sentinel-1 GeoTIFF for geographic exports."
+        )
+    summary = {
+        **info, **area,
+        "polygon_features": count,
+        "geojson_available": geojson_available,
+        "geojson_note": geojson_note,
+        "source_filename": Path(source).name,
+    }
     return summary, prob, mask, polygon
 
 def preview(path, max_side=768):
@@ -131,14 +153,19 @@ def show_prediction_result(result):
     fig.tight_layout()
     st.pyplot(fig, use_container_width=True)
     plt.close(fig)
-    try:
-        geo = json.loads(result["geojson"])
-        if geo.get("features"):
-            with st.expander("Flood polygon GeoJSON preview"):
-                st.json({"feature_count": len(geo["features"]), "first_feature": geo["features"][0]})
-    except Exception:
-        pass
-    show_geojson_map(result["geojson"])
+    if result.get("geojson"):
+        try:
+            geo = json.loads(result["geojson"])
+            if geo.get("features"):
+                with st.expander("Flood polygon GeoJSON preview"):
+                    st.json({"feature_count": len(geo["features"]), "first_feature": geo["features"][0]})
+            else:
+                st.info("No flood polygons met the minimum mapping area.")
+        except Exception:
+            st.caption("GeoJSON preview is unavailable.")
+        show_geojson_map(result["geojson"])
+    elif summary.get("geojson_note"):
+        st.warning(summary["geojson_note"])
     st.download_button("Download complete analysis (ZIP)", result["zip"], "geosentinel_analysis.zip",
                        "application/zip", type="primary", use_container_width=True)
     with st.expander("Full analysis metadata"):
@@ -192,7 +219,7 @@ if page == "Flood analysis":
                         "summary": summary,
                         "prob_preview": preview(prob),
                         "mask_preview": preview(mask),
-                        "geojson": polygon.read_text(encoding="utf-8"),
+                        "geojson": polygon.read_text(encoding="utf-8") if polygon.is_file() else "",
                         "zip": make_zip([prob, mask, polygon], summary),
                     }
                     st.session_state["single_result"] = result
@@ -224,8 +251,18 @@ elif page == "Before / after comparison":
                     ass, ap, am, _ = predict_scene(apath, folder, threshold, "after_")
                     change = Path(folder) / "change_classes.tif"
                     geo = Path(folder) / "change.geojson"
-                    comparison = compare_masks(bm, am, change, geo)
+                    # GeoJSON requires a real CRS. Keep pixel-level comparison
+                    # outputs available when either input is unreferenced.
+                    has_crs = bi[3] != "Missing CRS" and ai[3] != "Missing CRS"
+                    comparison = compare_masks(bm, am, change, geo if has_crs else None)
                     comparison["threshold"] = threshold
+                    comparison["geojson_available"] = has_crs
+                    if not has_crs:
+                        comparison["geojson_note"] = (
+                            "One or both input TIFFs have no CRS. Pixel-level "
+                            "comparison is available, but geographic change polygons "
+                            "cannot be exported."
+                        )
                     zip_data = make_zip([bp, bm, ap, am, change, geo], comparison)
                     st.session_state["compare_result"] = {"summary": comparison, "zip": zip_data}
             st.success("Before/after comparison completed.")
@@ -240,6 +277,8 @@ elif page == "Before / after comparison":
         cols[2].metric("Newly detected water pixels", f'{summary.get("newly_inundated_pixels", 0):,}')
         cols[3].metric("Receded water pixels", f'{summary.get("receded_water_pixels", 0):,}')
         st.caption(summary.get("interpretation", ""))
+        if summary.get("geojson_note"):
+            st.warning(summary["geojson_note"])
         st.download_button("Download comparison outputs", st.session_state["compare_result"]["zip"],
                            "geosentinel_comparison.zip", "application/zip")
 
