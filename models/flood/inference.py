@@ -26,7 +26,9 @@ def _load_model_cached(checkpoint_path, checkpoint_mtime, device_name):
         ckpt = torch.load(checkpoint_path, map_location=device)
     cfg = ckpt.get("config", {})
     model = UNet(int(cfg.get("in_channels", 2)), int(cfg.get("base_channels", 16)))
-    model.load_state_dict(ckpt["model_state_dict"], strict=True)
+    state_dict = ckpt.pop("model_state_dict")
+    model.load_state_dict(state_dict, strict=True)
+    del state_dict
     model.to(device).eval()
     return model, ckpt, device
 
