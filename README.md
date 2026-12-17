@@ -16,6 +16,8 @@ The Streamlit application loads the trained checkpoint and runs inference direct
 - Projected area estimates (km²) for each change class.
 - Optional acquisition dates, date interval and scene-coverage metadata in comparison results.
 - Downloadable comparison PDF, metrics CSV, GeoJSON and GeoTIFF outputs in a ZIP archive.
+- Rule-based flood-event intelligence brief with configurable area thresholds, screening priority, area share, water-extent trend and recommended validation actions.
+- Event brief exports in TXT and JSON, also bundled with the comparison ZIP.
 - Optional infrastructure exposure screening using user-provided GeoJSON.
 - Downloadable ZIP reports.
 
@@ -62,6 +64,6 @@ A two-band file alone does not guarantee compatibility: preprocessing and radiom
 
 ## Limitations
 
-Sen1Floods11 labels water extent and does not always distinguish permanent water from newly flooded land. Before/after screening is mask differencing, not a Siamese model. There is no trained building-damage classifier or verified road-accessibility model. Outputs require human review and are not official emergency-response products.
+Sen1Floods11 labels water extent and does not always distinguish permanent water from newly flooded land. Before/after screening is mask differencing, not a Siamese model. There is no trained building-damage classifier or verified road-accessibility model. Event screening tiers are configurable heuristics based only on newly detected water area; they are not official severity classes and do not estimate affected population, casualties, damage or accessibility. Outputs require human review and are not official emergency-response products.
 
 The former FastAPI service is no longer part of the active application or deployment path.
