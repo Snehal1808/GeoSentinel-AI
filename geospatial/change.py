@@ -6,6 +6,7 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.features import shapes
 from rasterio.vrt import WarpedVRT
+from rasterio.warp import calculate_default_transform, transform_bounds
 from shapely.geometry import mapping, shape
 from shapely.ops import transform as geom_transform
 from pyproj import Transformer
@@ -84,7 +85,7 @@ def compare_masks(before_path, after_path, output_path=None, geojson_path=None):
                 ):
                     features.append({
                         "type": "Feature",
-                        "properties": {"change_class": int(value)},
+                        "properties": {"change_class": int(value), "class_name": {1: "persistent_water", 2: "newly_inundated", 3: "receded_water"}.get(int(value), "unchanged")},
                         "geometry": mapping(geom_transform(transform, shape(geom))),
                     })
                 with open(geojson_path, "w", encoding="utf-8") as f:
@@ -105,3 +106,44 @@ def compare_masks(before_path, after_path, output_path=None, geojson_path=None):
                     "before attributing changes to flooding."
                 ),
             }
+
+
+def calculate_change_areas(change_path):
+    """Calculate class areas in km² after projecting to a local metric UTM grid."""
+    with rasterio.open(change_path) as src:
+        if src.crs is None:
+            return {"area_available": False, "area_note": "Change raster has no CRS."}
+        bounds = transform_bounds(src.crs, "EPSG:4326", *src.bounds, densify_pts=21)
+        lon = (bounds[0] + bounds[2]) / 2
+        lat = (bounds[1] + bounds[3]) / 2
+        zone = max(1, min(60, int((lon + 180) // 6) + 1))
+        target_crs = rasterio.crs.CRS.from_epsg((32600 if lat >= 0 else 32700) + zone)
+        transform, width, height = calculate_default_transform(
+            src.crs, target_crs, src.width, src.height, *src.bounds
+        )
+        options = {
+            "crs": target_crs, "transform": transform,
+            "width": width, "height": height,
+            "resampling": Resampling.nearest,
+            "src_nodata": src.nodata if src.nodata is not None else 255,
+            "nodata": 255, "init_dest_nodata": True,
+        }
+        counts = {0: 0, 1: 0, 2: 0, 3: 0}
+        with WarpedVRT(src, **options) as projected:
+            for _, window in projected.block_windows(1):
+                block = projected.read(1, window=window)
+                for value in counts:
+                    counts[value] += int(np.count_nonzero(block == value))
+            pixel_area = abs(
+                projected.transform.a * projected.transform.e
+                - projected.transform.b * projected.transform.d
+            )
+        return {
+            "area_available": True,
+            "area_crs": target_crs.to_string(),
+            "pixel_area_m2": float(pixel_area),
+            "persistent_water_km2": counts[1] * pixel_area / 1_000_000,
+            "newly_inundated_km2": counts[2] * pixel_area / 1_000_000,
+            "receded_water_km2": counts[3] * pixel_area / 1_000_000,
+            "valid_area_km2": sum(counts.values()) * pixel_area / 1_000_000,
+        }
