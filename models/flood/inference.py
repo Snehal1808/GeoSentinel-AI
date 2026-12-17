@@ -13,7 +13,7 @@ from .unet import UNet
 
 # A single cached model and one inference at a time keep the 512 MB Render
 # instance from loading duplicate checkpoints or overlapping activation tensors.
-torch.set_num_threads(max(1, int(os.getenv("TORCH_NUM_THREADS", "1")))))
+torch.set_num_threads(max(1, int(os.getenv("TORCH_NUM_THREADS", "1"))))
 _INFERENCE_LOCK = threading.Lock()
 
 
