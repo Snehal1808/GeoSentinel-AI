@@ -76,7 +76,7 @@ def health():
 def model_metadata():
     if not Path(MODEL_PATH).is_file():
         raise HTTPException(503, f"Checkpoint not found: {MODEL_PATH}")
-    _, metadata, _ = load_model(str(MODEL_PATH), device="cpu")
+    _, metadata, _ = load_model(str(MODEL_PATH))
     return {"model": "U-Net", "config": metadata.get("config", {}),
             "epoch": metadata.get("epoch"), "best_validation_iou": metadata.get("best_val_iou"),
             "scope": "Water-extent segmentation; not building damage classification."}
