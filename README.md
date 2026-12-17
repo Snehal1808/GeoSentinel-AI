@@ -22,6 +22,7 @@ The Streamlit application loads the trained checkpoint and runs inference direct
 - Per-asset predicted-water intersection, polygon area / road length exposure percentage, and distance-to-water in metres.
 - Critical-facility grouping (e.g. hospitals, clinics, fire/police services and shelters) plus 100 m / 500 m proximity screening.
 - Asset-level CSV, impact GeoJSON and ZIP report exports.
+- Optional gridded-population overlay for population-count-per-pixel or persons-per-km² GeoTIFFs, with an explicit cell-alignment caveat.
 - Downloadable ZIP reports.
 
 ## Run locally (Windows)
@@ -64,11 +65,12 @@ Inference uses CPU when CUDA is unavailable. Free hosting has limited memory and
 - Infrastructure assets must be a GeoJSON FeatureCollection with valid geometries and a declared CRS.
 - Add an asset classification field such as `asset_type`, `category`, `amenity` or `type` to enable critical-facility grouping. Point facilities, line networks and polygon footprints are supported.
 - Exposure percentage is intersection area divided by polygon area, intersection length divided by line length, or 100% / 0% for points. Distance is measured in a local UTM projection selected from the flood-mask extent.
+- Optional population overlay accepts a gridded population-count GeoTIFF (people per pixel) or density GeoTIFF (people per km²; projected metre-based CRS required). The flood mask is nearest-neighbour aligned to the population grid; estimates depend on cell size and alignment.
 
 A two-band file alone does not guarantee compatibility: preprocessing and radiometric scaling must match training.
 
 ## Limitations
 
-Sen1Floods11 labels water extent and does not always distinguish permanent water from newly flooded land. Before/after screening is mask differencing, not a Siamese model. Infrastructure impact metrics indicate geometric exposure only; they do not establish structural damage, road passability, service disruption or people affected. No trained building-damage classifier, verified road-accessibility model or population-impact estimator is included. Event screening tiers are configurable heuristics based only on newly detected water area; they are not official severity classes. Outputs require human review and are not official emergency-response products.
+Sen1Floods11 labels water extent and does not always distinguish permanent water from newly flooded land. Before/after screening is mask differencing, not a Siamese model. Infrastructure impact metrics indicate geometric exposure only; they do not establish structural damage, road passability or service disruption. The optional population overlay is a coarse grid-cell estimate of population in predicted-water cells, not a verified count of people affected, displaced or at risk. No trained building-damage classifier or verified road-accessibility model is included. Event screening tiers are configurable heuristics based only on newly detected water area; they are not official severity classes. Outputs require human review and are not official emergency-response products.
 
 The former FastAPI service is no longer part of the active application or deployment path.
