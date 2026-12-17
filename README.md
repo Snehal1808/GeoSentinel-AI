@@ -18,8 +18,11 @@ The Streamlit application loads the trained checkpoint and runs inference direct
 - Downloadable comparison PDF, metrics CSV, GeoJSON and GeoTIFF outputs in a ZIP archive.
 - Rule-based flood-event intelligence brief with configurable area thresholds, screening priority, area share, water-extent trend and recommended validation actions.
 - Event brief exports in TXT and JSON, also bundled with the comparison ZIP.
-- Optional infrastructure exposure screening using user-provided GeoJSON.
-- Downloadable ZIP reports.
+- Infrastructure impact screening with direct-overlap and configurable proximity flags.
+- Asset-category summaries for buildings, roads, railways, hospitals, schools and other tagged features.
+- Road-network length overlapping predicted water, measured in a local metric CRS.
+- Optional population exposure estimate from a user-provided population GeoTIFF (people per pixel or people per km²).
+- Downloadable infrastructure GeoJSON, category CSV and summary ZIP reports.
 
 ## Run locally (Windows)
 
@@ -62,8 +65,23 @@ Inference uses CPU when CUDA is unavailable. Free hosting has limited memory and
 
 A two-band file alone does not guarantee compatibility: preprocessing and radiometric scaling must match training.
 
+## Infrastructure and population impact screening
+
+The Infrastructure exposure workspace accepts a predicted binary flood-mask GeoTIFF and an infrastructure GeoJSON FeatureCollection. GeoJSON without an explicit CRS is interpreted as WGS84 longitude/latitude in line with RFC 7946. Asset properties such as `building`, `highway`, `railway`, `amenity`, `power` and `man_made` are used to group features.
+
+The dashboard reports:
+- Direct geometric overlap with predicted water.
+- Assets within a user-selected distance of predicted water (proximity is not direct flooding).
+- Category-level totals for all, directly exposed and nearby assets.
+- Total road length and the length geometrically intersecting predicted water.
+- Optional population represented by cells in a user-supplied population GeoTIFF.
+
+For population analysis, upload a georeferenced population raster covering the same area as the flood mask and select the units documented by its publisher: `people_per_pixel` or `people_per_km2`. Do not guess the units. The raster is aligned to a projected local UTM grid before summation. The result is a rough raster-based estimate, not a verified count of affected residents.
+
+Infrastructure data can be prepared in GIS software or exported as GeoJSON from OpenStreetMap-based tools such as Overpass Turbo. Clip the asset extract to the study area and include useful OSM tags where available. Check the data date, coordinate reference system and coverage before uploading.
+
 ## Limitations
 
-Sen1Floods11 labels water extent and does not always distinguish permanent water from newly flooded land. Before/after screening is mask differencing, not a Siamese model. There is no trained building-damage classifier or verified road-accessibility model. Event screening tiers are configurable heuristics based only on newly detected water area; they are not official severity classes and do not estimate affected population, casualties, damage or accessibility. Outputs require human review and are not official emergency-response products.
+Sen1Floods11 labels water extent and does not always distinguish permanent water from newly flooded land. Before/after screening is mask differencing, not a Siamese model. There is no trained building-damage classifier, flood-depth model, or verified road-network accessibility model. Infrastructure overlap and proximity are geometric screening indicators, not confirmed damage, service disruption or road closure. Population estimates inherit the source raster's date, resolution, definitions and uncertainty; they are not counts of confirmed affected people. Event screening tiers are configurable heuristics based only on newly detected water area; they are not official severity classes. Outputs require human review and are not official emergency-response products.
 
 The former FastAPI service is no longer part of the active application or deployment path.
