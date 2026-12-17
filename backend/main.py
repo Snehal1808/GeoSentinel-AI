@@ -3,11 +3,13 @@ import json
 import os
 import shutil
 import tempfile
+import threading
+from functools import wraps
 import zipfile
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.responses import FileResponse
-from models.flood.inference import predict_geotiff
+from models.flood.inference import load_model, predict_geotiff
 from geospatial.polygonize import mask_to_geojson
 from geospatial.area import calculate_flood_area
 from geospatial.change import compare_masks
@@ -17,7 +19,17 @@ from utils.config import MODEL_PATH, FLOOD_THRESHOLD
 app = FastAPI(title="GeoSentinel AI API", version="1.0.0",
               description="Satellite flood segmentation and geospatial impact screening.")
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "250")) * 1024 * 1024
-RESULT_TTL_SECONDS = int(os.getenv("RESULT_TTL_SECONDS", "1800"))
+RESULT_TTL_SECONDS = max(60, int(os.getenv("RESULT_TTL_SECONDS", "1800")))
+ANALYSIS_LOCK = threading.Lock()
+
+
+def serialized_analysis(function):
+    """Serialize memory-intensive jobs to prevent concurrent RAM spikes."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with ANALYSIS_LOCK:
+            return function(*args, **kwargs)
+    return wrapped
 
 
 def save_upload(upload: UploadFile, folder: Path, allowed):
@@ -60,20 +72,18 @@ def health():
 
 
 @app.get("/api/v1/model")
+@serialized_analysis
 def model_metadata():
     if not Path(MODEL_PATH).is_file():
         raise HTTPException(503, f"Checkpoint not found: {MODEL_PATH}")
-    import torch
-    try:
-        ckpt = torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
-    except TypeError:
-        ckpt = torch.load(MODEL_PATH, map_location="cpu")
-    return {"model": "U-Net", "config": ckpt.get("config", {}),
-            "epoch": ckpt.get("epoch"), "best_validation_iou": ckpt.get("best_val_iou"),
+    _, metadata, _ = load_model(str(MODEL_PATH), device="cpu")
+    return {"model": "U-Net", "config": metadata.get("config", {}),
+            "epoch": metadata.get("epoch"), "best_validation_iou": metadata.get("best_val_iou"),
             "scope": "Water-extent segmentation; not building damage classification."}
 
 
 @app.post("/api/v1/analyze")
+@serialized_analysis
 def analyze(file: UploadFile = File(...), threshold: float = Query(FLOOD_THRESHOLD, ge=0.05, le=0.95)):
     if not Path(MODEL_PATH).is_file():
         raise HTTPException(503, f"Checkpoint not found: {MODEL_PATH}")
@@ -81,7 +91,8 @@ def analyze(file: UploadFile = File(...), threshold: float = Query(FLOOD_THRESHO
     try:
         source = save_upload(file, folder, {".tif", ".tiff"})
         prob, mask, polygons = folder/"flood_probability.tif", folder/"flood_mask.tif", folder/"flood_polygons.geojson"
-        prediction = predict_geotiff(source, MODEL_PATH, prob, mask, threshold=threshold)
+        prediction = predict_geotiff(source, MODEL_PATH, prob, mask, threshold=threshold,
+                                     tile_size=256, overlap=32, batch_size=1)
         polygon_count = mask_to_geojson(mask, polygons)
         summary = {**prediction, **calculate_flood_area(mask), "polygon_features": polygon_count,
                    "source_filename": Path(file.filename or "scene.tif").name}
@@ -98,6 +109,7 @@ def analyze(file: UploadFile = File(...), threshold: float = Query(FLOOD_THRESHO
 
 
 @app.post("/api/v1/compare")
+@serialized_analysis
 def compare(before: UploadFile = File(...), after: UploadFile = File(...)):
     folder = Path(tempfile.mkdtemp(prefix="geosentinel_compare_"))
     try:
@@ -107,8 +119,8 @@ def compare(before: UploadFile = File(...), after: UploadFile = File(...)):
         asrc = save_upload(after, folder, {".tif", ".tiff"})
         bp, bm = folder/"before_probability.tif", folder/"before_mask.tif"
         ap, am = folder/"after_probability.tif", folder/"after_mask.tif"
-        predict_geotiff(bsrc, MODEL_PATH, bp, bm)
-        predict_geotiff(asrc, MODEL_PATH, ap, am)
+        predict_geotiff(bsrc, MODEL_PATH, bp, bm, tile_size=256, overlap=32, batch_size=1)
+        predict_geotiff(asrc, MODEL_PATH, ap, am, tile_size=256, overlap=32, batch_size=1)
         change, geo = folder/"change_classes.tif", folder/"change.geojson"
         summary = compare_masks(bm, am, change, geo)
         (folder/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
@@ -125,6 +137,7 @@ def compare(before: UploadFile = File(...), after: UploadFile = File(...)):
 
 
 @app.post("/api/v1/exposure")
+@serialized_analysis
 def exposure(mask: UploadFile = File(...), assets: UploadFile = File(...)):
     folder = Path(tempfile.mkdtemp(prefix="geosentinel_exposure_"))
     try:
