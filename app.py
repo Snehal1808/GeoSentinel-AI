@@ -245,8 +245,11 @@ elif page == "Before / after comparison":
                     apath = save_upload(after, folder, "after.tif")
                     bi = inspect_raster(bpath)
                     ai = inspect_raster(apath)
-                    if bi[0] != ai[0] or bi[1] != ai[1] or bi[3] != ai[3] or bi[4] != ai[4]:
-                        raise ValueError("Scenes must have identical dimensions, CRS and affine transform.")
+                    if bi[3] == "Missing CRS" or ai[3] == "Missing CRS":
+                        raise ValueError(
+                            "Both scenes must have a valid CRS. Re-export the Sentinel-1 TIFFs "
+                            "with their original georeferencing before comparison."
+                        )
                     bs, bp, bm, _ = predict_scene(bpath, folder, threshold, "before_")
                     ass, ap, am, _ = predict_scene(apath, folder, threshold, "after_")
                     change = Path(folder) / "change_classes.tif"
