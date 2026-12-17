@@ -4,7 +4,10 @@ import os
 import shutil
 import tempfile
 import zipfile
+import threading
+import time
 from pathlib import Path
+
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.responses import FileResponse
 from models.flood.inference import predict_geotiff
@@ -14,9 +17,9 @@ from geospatial.change import compare_masks
 from geospatial.exposure import summarize_infrastructure_exposure
 from utils.config import MODEL_PATH, FLOOD_THRESHOLD
 
-app = FastAPI(title="GeoSentinel AI API", version="1.0.0",
+app = FastAPI(title="GeoSentinel AI API", version="1.1.0",
               description="Satellite flood segmentation and geospatial impact screening.")
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "250")) * 1024 * 1024
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "150")) * 1024 * 1024
 RESULT_TTL_SECONDS = int(os.getenv("RESULT_TTL_SECONDS", "1800"))
 
 
@@ -27,11 +30,13 @@ def save_upload(upload: UploadFile, folder: Path, allowed):
     target = folder / f"{len(list(folder.iterdir()))}_{Path(upload.filename or 'upload').name}"
     size = 0
     with target.open("wb") as output:
-        while chunk := upload.file.read(1024 * 1024):
+        while True:
+            chunk = upload.file.read(1024 * 1024)
             if not chunk:
                 break
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
+                target.unlink(missing_ok=True)
                 raise HTTPException(413, f"Upload exceeds {MAX_UPLOAD_BYTES // (1024*1024)} MB limit")
             output.write(chunk)
     return target
@@ -81,15 +86,17 @@ def analyze(file: UploadFile = File(...), threshold: float = Query(FLOOD_THRESHO
     try:
         source = save_upload(file, folder, {".tif", ".tiff"})
         prob, mask, polygons = folder/"flood_probability.tif", folder/"flood_mask.tif", folder/"flood_polygons.geojson"
-        prediction = predict_geotiff(source, MODEL_PATH, prob, mask, threshold=threshold)
-        polygon_count = mask_to_geojson(mask, polygons)
+        prediction = predict_geotiff(source, MODEL_PATH, prob, mask, threshold=threshold,
+                                     tile_size=256, overlap=32, batch_size=1)
+        polygon_count = mask_to_geojson(mask, polygons, window_size=512)
         summary = {**prediction, **calculate_flood_area(mask), "polygon_features": polygon_count,
                    "source_filename": Path(file.filename or "scene.tif").name}
         (folder/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         make_zip(folder, ["flood_probability.tif", "flood_mask.tif", "flood_polygons.geojson", "summary.json"])
         return response_summary(folder, summary)
     except HTTPException:
-        shutil.rmtree(folder, ignore_errors=True); raise
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(400, f"Flood analysis failed: {exc}") from exc
@@ -107,21 +114,23 @@ def compare(before: UploadFile = File(...), after: UploadFile = File(...)):
         asrc = save_upload(after, folder, {".tif", ".tiff"})
         bp, bm = folder/"before_probability.tif", folder/"before_mask.tif"
         ap, am = folder/"after_probability.tif", folder/"after_mask.tif"
-        predict_geotiff(bsrc, MODEL_PATH, bp, bm)
-        predict_geotiff(asrc, MODEL_PATH, ap, am)
+        predict_geotiff(bsrc, MODEL_PATH, bp, bm, tile_size=256, overlap=32, batch_size=1)
+        predict_geotiff(asrc, MODEL_PATH, ap, am, tile_size=256, overlap=32, batch_size=1)
         change, geo = folder/"change_classes.tif", folder/"change.geojson"
-        summary = compare_masks(bm, am, change, geo)
+        summary = compare_masks(bm, am, change, geo, window_rows=256, window_cols=512)
         (folder/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         make_zip(folder, ["before_probability.tif", "before_mask.tif", "after_probability.tif",
                           "after_mask.tif", "change_classes.tif", "change.geojson", "summary.json"])
         return response_summary(folder, summary)
     except HTTPException:
-        shutil.rmtree(folder, ignore_errors=True); raise
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(400, f"Before/after analysis failed: {exc}") from exc
     finally:
-        before.file.close(); after.file.close()
+        before.file.close()
+        after.file.close()
 
 
 @app.post("/api/v1/exposure")
@@ -139,12 +148,14 @@ def exposure(mask: UploadFile = File(...), assets: UploadFile = File(...)):
         make_zip(folder, ["infrastructure_exposure.geojson", "summary.json"])
         return response_summary(folder, {k:v for k,v in summary.items() if k != "assets"})
     except HTTPException:
-        shutil.rmtree(folder, ignore_errors=True); raise
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(400, f"Exposure analysis failed: {exc}") from exc
     finally:
-        mask.file.close(); assets.file.close()
+        mask.file.close()
+        assets.file.close()
 
 
 @app.get("/results/{result_id}/download")
@@ -156,7 +167,6 @@ def download_result(result_id: str):
     archive = folder / "geosentinel_results.zip"
     if not archive.is_file():
         raise HTTPException(404, "Result expired or not found.")
-    import time
     if time.time() - folder.stat().st_mtime > RESULT_TTL_SECONDS:
         shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(410, "Result expired. Run the analysis again.")
