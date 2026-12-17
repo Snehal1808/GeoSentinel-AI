@@ -11,7 +11,11 @@ The Streamlit application loads the trained checkpoint and runs inference direct
 - VV/VH GeoTIFF validation.
 - Georeferenced flood probability and binary-mask GeoTIFF outputs.
 - GeoJSON water-extent polygons and CRS-aware area estimates.
-- Before/after water-mask screening.
+- Before/after water-mask screening with nearest-neighbour reprojection of the after mask onto the before-scene grid.
+- Categorical change map distinguishing persistent water, newly detected water and receded water.
+- Projected area estimates (km²) for each change class.
+- Optional acquisition dates, date interval and scene-coverage metadata in comparison results.
+- Downloadable comparison PDF, metrics CSV, GeoJSON and GeoTIFF outputs in a ZIP archive.
 - Optional infrastructure exposure screening using user-provided GeoJSON.
 - Downloadable ZIP reports.
 
@@ -49,7 +53,9 @@ Inference uses CPU when CUDA is unavailable. Free hosting has limited memory and
 - GeoTIFF with at least two bands in training order: VV band 1, VH band 2.
 - Compatible Sentinel-1 calibration, terrain correction and scaling convention.
 - Valid CRS for geospatial exports and area estimation.
-- Before/after scenes must have identical dimensions, CRS and affine transform.
+- Before/after scenes must have overlapping geographic coverage and valid CRS metadata. The after prediction mask is reprojected to the before-scene grid for pixel-level comparison; this does not replace careful acquisition co-registration.
+- Use the same Sentinel-1 relative orbit, polarization, calibration, preprocessing and geographic footprint where possible. Enter the actual acquisition dates in the comparison workspace.
+- Newly detected water is a model-derived change signal, not independently verified flooding. Permanent/seasonal water, rainfall, tide, speckle, orbit geometry and preprocessing differences can affect results.
 - Infrastructure assets must be a GeoJSON FeatureCollection.
 
 A two-band file alone does not guarantee compatibility: preprocessing and radiometric scaling must match training.
