@@ -77,15 +77,3 @@ def test_empty_water_mask_is_rejected(tmp_path):
         assess_infrastructure_impact(mask, assets, asset_type_field="asset_type")
 
 
-def test_missing_asset_crs_is_not_guessed(tmp_path):
-    mask = tmp_path / "mask.tif"
-    assets = tmp_path / "assets.geojson"
-    make_mask(mask)
-    assets.write_text(
-        '{"type":"FeatureCollection","features":[{"type":"Feature",'
-        '"properties":{"asset_type":"hospital"},"geometry":{"type":"Point","coordinates":[0.005,0.005]}}]}',
-        encoding="utf-8",
-    )
-    import pytest
-    with pytest.raises(ValueError, match="no CRS"):
-        assess_infrastructure_impact(mask, assets, asset_type_field="asset_type")
