@@ -597,6 +597,18 @@ elif page == "Infrastructure exposure":
     )
     mask_file = st.file_uploader("Predicted flood-mask GeoTIFF", type=["tif", "tiff"], key="exposure_mask")
     assets_file = st.file_uploader("Infrastructure assets (GeoJSON)", type=["geojson", "json"], key="exposure_assets")
+    population_file = st.file_uploader(
+        "Optional population raster (GeoTIFF)", type=["tif", "tiff"], key="exposure_population"
+    )
+    population_mode = st.selectbox(
+        "Population raster values",
+        options=["people_per_pixel", "people_per_km2"],
+        format_func=lambda value: (
+            "People per pixel" if value == "people_per_pixel" else "People per km²"
+        ),
+        disabled=(population_file is None),
+        help="Choose the units documented by the population dataset. Do not guess this setting.",
+    )
     proximity_m = st.slider(
         "Near-water screening distance (metres)", min_value=0, max_value=1000,
         value=100, step=25, key="exposure_proximity_m",
@@ -616,6 +628,14 @@ elif page == "Infrastructure exposure":
                     summary = summarize_infrastructure_exposure(
                         mask_path, assets_path, proximity_m=float(proximity_m)
                     )
+                    if population_file is not None:
+                        population_path = save_upload(
+                            population_file, folder, "population.tif"
+                        )
+                        from geospatial.exposure import summarize_population_exposure
+                        summary["population_exposure"] = summarize_population_exposure(
+                            mask_path, population_path, value_mode=population_mode
+                        )
                     collection = {
                         "type": "FeatureCollection",
                         "features": [
@@ -693,6 +713,19 @@ elif page == "Infrastructure exposure":
             "Road length intersecting predicted water",
             f'{summary.get("road_length_intersecting_water_km", 0.0):.3f} km'
         )
+        population = summary.get("population_exposure")
+        if population:
+            st.subheader("Population exposure estimate")
+            st.metric(
+                "Population represented in predicted-water cells",
+                f"{population['population_exposure_estimate']:,.0f}"
+            )
+            st.caption(
+                f"Raster mode: {population['population_value_mode']} · "
+                f"Valid raster cells: {population['valid_population_cells_in_flood_mask']:,} · "
+                f"Analysis CRS: {population['analysis_crs']}"
+            )
+            st.warning(population["note"])
         st.caption(summary.get("input_crs_note", ""))
         st.warning(summary.get("note", ""))
         with st.expander("Detailed asset GeoJSON preview"):
