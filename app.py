@@ -455,7 +455,8 @@ elif page == "Before / after comparison":
                     zip_data = make_zip([bp, bm, ap, am, change, geo, pdf_path, csv_path, map_path], comparison)
                     st.session_state["compare_result"] = {
                         "summary": comparison, "zip": zip_data,
-                        "pdf": pdf_data, "map": map_png, "csv": csv_data,\n                        "geojson": geo.read_text(encoding="utf-8") if geo.is_file() else "",
+                        "pdf": pdf_data, "map": map_png, "csv": csv_data, 
+                        "geojson": geo.read_text(encoding="utf-8") if geo.is_file() else "",
                     }
             st.success("Before/after comparison completed.")
         except Exception as exc:
@@ -466,6 +467,8 @@ elif page == "Before / after comparison":
         summary = result["summary"]
         st.subheader("Change-detection map")
         st.image(result["map"], use_container_width=True)
+        if result.get("geojson"):
+            show_change_geojson_map(result["geojson"])
         st.caption("Red = newly detected water · Blue = receded water · Dark blue = persistent water. "
                    "Grey = unchanged / no detected water; nodata is transparent.")
         st.subheader("Pixel-level results")
