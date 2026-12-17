@@ -19,6 +19,7 @@ The Streamlit application loads the trained checkpoint and runs inference direct
 - Rule-based flood-event intelligence brief with configurable area thresholds, screening priority, area share, water-extent trend and recommended validation actions.
 - Event brief exports in TXT and JSON, also bundled with the comparison ZIP.
 - Infrastructure impact screening with direct-overlap and configurable proximity flags.
+- Interactive map styling direct overlap, nearby assets and unaffected features.
 - Asset-category summaries for buildings, roads, railways, hospitals, schools and other tagged features.
 - Road-network length overlapping predicted water, measured in a local metric CRS.
 - Optional population exposure estimate from a user-provided population GeoTIFF (people per pixel or people per km²).
