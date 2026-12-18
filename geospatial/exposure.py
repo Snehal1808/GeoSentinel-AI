@@ -43,7 +43,11 @@ def _asset_category(properties: dict[str, Any], geom_type: str) -> str:
     for field in CATEGORY_FIELDS:
         value = properties.get(field)
         if value is not None and str(value).strip() and str(value).lower() not in {"nan", "none"}:
-            return str(value).strip().replace("_", " ").title()
+            normalized = str(value).strip().replace("_", " ").title()
+            # OSM building=yes is a presence flag, not a useful asset category.
+            if field == "building" and str(value).strip().lower() == "yes":
+                return "Building"
+            return normalized
     if geom_type in {"LineString", "MultiLineString"}:
         return "Unclassified line"
     if geom_type in {"Point", "MultiPoint"}:
